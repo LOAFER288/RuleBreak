@@ -1,0 +1,21 @@
+{
+  "name": "@rulebreak/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch src/index.ts",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@colyseus/core": "0.18.30",
+    "@colyseus/schema": "5.0.53",
+    "@colyseus/ws-transport": "0.18.5",
+    "@rulebreak/shared": "0.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.0"
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "name": "rulebreak",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": ["client", "server", "shared"],
+  "engines": {
+    "node": ">=24.12.0 <25",
+    "npm": "^11.0.0"
+  },
+  "scripts": {
+    "build:shared": "npm run build --workspace @rulebreak/shared",
+    "predev:client": "npm run build:shared",
+    "dev:client": "npm run dev --workspace @rulebreak/client",
+    "predev:server": "npm run build:shared",
+    "dev:server": "npm run dev --workspace @rulebreak/server",
+    "build": "npm run build:shared && npm run build --workspace @rulebreak/client --workspace @rulebreak/server",
+    "typecheck": "npm run build:shared && npm run typecheck --workspace @rulebreak/client --workspace @rulebreak/server",
+    "pretest": "npm run build:shared",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "typescript": "6.0.3",
+    "vitest": "5.1.2"
+  }
+}

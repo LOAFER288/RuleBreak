@@ -1,6 +1,6 @@
 # RuleBreak 开发与验收
 
-**当前为 Phase 0，文档已固化，等待项目负责人确认。Phase 1 未启动。** 本表取代旧 M0–M6 及 M4.1 编排。下列测试均为计划，尚未执行游戏测试。
+**Phase 0 已通过验收，Phase 1.1 工程初始化已通过本地验证，等待项目负责人确认后进入 Phase 1.2。** 本表取代旧 M0–M6 及 M4.1 编排。
 
 ## 交付顺序
 
@@ -25,6 +25,14 @@
 | 5 | 处理离房、断线及输入清理，补 Vitest 与双端验证 | 关闭 B 后 A 无残留移动角色，空房按策略释放。两独立浏览器重复验证并记录步骤、结果及 Git 检查点 |
 
 本阶段不提前做战斗、正式比赛、预测校正、完整重连或美术制作。GitHub 远端发布不属于本地联机验收。
+
+### Phase 1.1 工程初始化
+
+- [x] 已完成上表第 1、2 项。Node.js 24.21.0 LTS、npm 11.19.0、Git 2.55.0.windows.5。根目录锁文件记录三工作区及依赖。
+- [x] `npm install`、`npm ci --prefer-offline`、`npm ls --workspaces --depth=0`、`npm run typecheck`、`npm run build` 和 `npm test` 通过。安装审计报告为 0 个漏洞，Vitest 健康接口测试 1/1 通过。
+- [x] `npm run dev:client` 和 Vite 构建预览在 Chrome Headless 中均显示 Phaser 场景，确认 640 × 360 画布和青色圆形。`npm run dev:server` 和构建后 `npm start --workspace @rulebreak/server` 均返回 HTTP 200。两端通过 `@rulebreak/shared` 引用项目名。
+- 验证中调整了 Colyseus 路由注册 API，重跑通过。Vite 报告 Phaser 入口包超过默认大小提示阈值，npm 提示间接依赖 msgpackr-extract 的安装脚本未列入 allowScripts，两条提示均未阻断本阶段验证。
+- 双浏览器进房、移动和断线检查留在后续 Phase 1 任务。安装及启动步骤见 [README](../README.md)。
 
 ## Phase 3 试玩后暂停
 

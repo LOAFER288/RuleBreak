@@ -1,0 +1,28 @@
+:root {
+  font-family: system-ui, sans-serif;
+  color: #eff6fb;
+  background: #101820;
+}
+
+body {
+  margin: 0;
+}
+
+main {
+  width: min(40rem, calc(100% - 2rem));
+  margin: 3rem auto;
+}
+
+h1 {
+  margin: 0;
+}
+
+#status {
+  color: #a9c5d2;
+}
+
+#game {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  outline: 1px solid #395365;
+}
