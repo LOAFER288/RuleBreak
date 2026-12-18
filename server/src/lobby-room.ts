@@ -3,14 +3,21 @@ import { setTimeout as delay } from "node:timers/promises";
 import { Room, ServerError, type Client } from "@colyseus/core";
 import { schema, t } from "@colyseus/schema";
 import {
-  MAX_PLAYERS, ROOM_CODE_ALPHABET, ROOM_CODE_LENGTH, RoomError, normalizeNickname,
-  type LobbyState,
+  MAX_PLAYERS, MOVE_INPUT, MOVE_INPUT_ERROR, ROOM_CODE_ALPHABET, ROOM_CODE_LENGTH,
+  SIMULATION_HZ, SPAWN_POINTS, STATE_SYNC_HZ, RoomError, isMoveInput, normalizeNickname,
+  type LobbyState, type MoveInput,
 } from "@rulebreak/shared";
+import { movePlayer } from "./movement.ts";
 
 const Member = schema({
   nickname: t.string(),
   connected: t.boolean().default(true),
   ready: t.boolean().default(false),
+  slot: t.uint8(),
+  x: t.float32(),
+  y: t.float32(),
+  moveX: t.int8().default(0),
+  moveY: t.int8().default(0),
 });
 
 const State = schema({
@@ -23,6 +30,7 @@ const State = schema({
 
 const activeCodes = new Set<string>();
 const emptyRoomGraceMs = 1000;
+const inputTimeoutMs = 250;
 
 function allocateCode() {
   let code: string;
@@ -43,6 +51,8 @@ function requireNickname(value: unknown) {
 
 export class LobbyRoom extends Room<{ state: InstanceType<typeof State> }> {
   maxClients = MAX_PLAYERS;
+  maxMessagesPerSecond = 120;
+  private readonly latestInput = new Map<string, MoveInput & { receivedAt: number }>();
 
   static override async onAuth(_token: string, options: { nickname?: unknown } | null) {
     return { nickname: requireNickname(options?.nickname) };
@@ -53,17 +63,25 @@ export class LobbyRoom extends Room<{ state: InstanceType<typeof State> }> {
     this.roomId = allocateCode();
     this.state = new State({ roomCode: this.roomId }) satisfies LobbyState;
     await this.setPrivate();
+    this.patchRate = 1000 / STATE_SYNC_HZ;
+    this.onMessage(MOVE_INPUT, (client, payload: unknown) => this.receiveInput(client, payload));
+    this.setFixedTimestep(({ dt }) => this.stepMovement(dt), SIMULATION_HZ);
   }
 
   onJoin(client: Client, options: { nickname?: unknown }) {
     const nickname = requireNickname(options?.nickname);
     const id = client.sessionId;
-    this.state.members.set(id, new Member({ nickname }));
+    const occupiedSlots = new Set(Array.from(this.state.members.values(), (member) => member.slot));
+    const slot = SPAWN_POINTS.findIndex((_, index) => !occupiedSlots.has(index));
+    if (slot === -1) throw new ServerError(RoomError.full, "Room is full");
+    const { x, y } = SPAWN_POINTS[slot];
+    this.state.members.set(id, new Member({ nickname, slot, x, y }));
     if (!this.state.hostId) this.state.hostId = id;
   }
 
   async onLeave(client: Client) {
     const id = client.sessionId;
+    this.latestInput.delete(id);
     if (!this.state.members.delete(id)) return;
     if (this.state.hostId === id) {
       this.state.hostId = this.state.members.keys().next().value ?? "";
@@ -73,6 +91,32 @@ export class LobbyRoom extends Room<{ state: InstanceType<typeof State> }> {
   }
 
   onDispose() {
+    this.latestInput.clear();
     activeCodes.delete(this.roomId);
+  }
+
+  private receiveInput(client: Client, payload: unknown) {
+    const id = client.sessionId;
+    if (!this.state.members.has(id) || this.state.phase !== "Lobby") return;
+    if (!isMoveInput(payload) || payload.matchId !== this.state.matchId) {
+      client.send(MOVE_INPUT_ERROR, "invalid_input");
+      return;
+    }
+    if (payload.seq <= (this.latestInput.get(id)?.seq ?? 0)) {
+      client.send(MOVE_INPUT_ERROR, "stale_input");
+      return;
+    }
+    this.latestInput.set(id, { ...payload, receivedAt: performance.now() });
+  }
+
+  private stepMovement(seconds: number) {
+    const now = performance.now();
+    for (const [id, member] of this.state.members) {
+      const input = this.latestInput.get(id);
+      const fresh = input && now - input.receivedAt < inputTimeoutMs;
+      member.moveX = fresh ? input.moveX : 0;
+      member.moveY = fresh ? input.moveY : 0;
+      movePlayer(member, member.moveX, member.moveY, seconds);
+    }
   }
 }

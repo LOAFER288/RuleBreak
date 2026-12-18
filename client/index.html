@@ -27,8 +27,12 @@
         <ul id="member-list" aria-label="成员名单"></ul>
         <button id="leave-room" type="button">离开房间</button>
       </section>
-      <p id="status" role="status">正在启动 Phaser…</p>
-      <div id="game" aria-label="Phaser 测试画布"></div>
+      <section id="arena-panel" aria-labelledby="arena-heading">
+        <h2 id="arena-heading">竞技场</h2>
+        <p id="movement-help">加入房间后，用 WASD 移动。点击竞技场可重新获得键盘焦点。</p>
+        <div id="game" tabindex="0" aria-label="竞技场画布" aria-describedby="movement-help"></div>
+        <p id="status" role="status">正在启动 Phaser…</p>
+      </section>
     </main>
     <script type="module" src="/src/main.ts"></script>
   </body>

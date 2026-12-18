@@ -1,3 +1,5 @@
+import type { Position } from "./arena.js";
+
 export const LOBBY_ROOM = "lobby";
 export const LOBBY_JOIN_PATH = "/rooms/join";
 export const MAX_PLAYERS = 8;
@@ -13,10 +15,13 @@ export const RoomError = {
   locked: 423,
 } as const;
 
-export interface LobbyMember {
+export interface LobbyMember extends Position {
   nickname: string;
   connected: boolean;
   ready: boolean;
+  slot: number;
+  moveX: number;
+  moveY: number;
 }
 
 export interface LobbyState {

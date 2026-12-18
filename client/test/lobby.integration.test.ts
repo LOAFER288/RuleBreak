@@ -1,8 +1,10 @@
 import { Client, type Room, type SeatReservation } from "@colyseus/sdk";
+import { setTimeout as delay } from "node:timers/promises";
 import { matchMaker } from "@colyseus/core";
 import { afterAll, afterEach, beforeAll, expect, test } from "vitest";
 import {
-  LOBBY_JOIN_PATH, LOBBY_ROOM, MAX_PLAYERS, RoomError, normalizeRoomCode, type LobbyState,
+  INPUT_HZ, LOBBY_JOIN_PATH, LOBBY_ROOM, MAX_PLAYERS, MOVE_INPUT, MOVE_INPUT_ERROR, SPAWN_POINTS,
+  RoomError, normalizeRoomCode, type LobbyState, type MoveInput,
 } from "@rulebreak/shared";
 import { createGameServer } from "../../server/src/game-server";
 
@@ -149,4 +151,129 @@ test("ROOM-010 rejects reuse of a seat without adding a duplicate member", async
   const guest = track(await client.consumeSeatReservation<LobbyState>(seat));
   await expect(client.consumeSeatReservation<LobbyState>(seat)).rejects.toThrow();
   await expect.poll(() => roster(host)).toEqual([[host.sessionId, "Host"], [guest.sessionId, "Guest"]]);
+});
+
+function ownPlayer(room: Lobby) {
+  return room.state?.members.get(room.sessionId);
+}
+
+function sendMove(room: Lobby, seq: number, moveX: MoveInput["moveX"], moveY: MoveInput["moveY"]) {
+  room.send(MOVE_INPUT, { matchId: "", seq, moveX, moveY } satisfies MoveInput);
+}
+
+test("MOVE-001 applies keyboard intent on the server and synchronizes the result", async () => {
+  const host = await create();
+  const spectator = await join(host.roomId);
+  const spawn = SPAWN_POINTS[0];
+  await expect.poll(() => ownPlayer(host)?.x).toBe(spawn.x);
+
+  sendMove(host, 1, 1, 0);
+  await expect.poll(() => ownPlayer(host)?.x).toBeGreaterThan(spawn.x);
+  await expect.poll(() => spectator.state?.members.get(host.sessionId)?.x).toBeGreaterThan(spawn.x);
+  expect(ownPlayer(host)?.y).toBe(spawn.y);
+});
+
+test("MOVE-003 stops at the authoritative position after explicit zero input", async () => {
+  const host = await create();
+  sendMove(host, 1, 0, 1);
+  await expect.poll(() => ownPlayer(host)?.moveY).toBe(1);
+  sendMove(host, 2, 0, 0);
+  await expect.poll(() => ownPlayer(host)?.moveY).toBe(0);
+  const stopped = ownPlayer(host)?.y;
+  expect(stopped).toBeGreaterThan(SPAWN_POINTS[0].y);
+  await delay(130);
+  expect(ownPlayer(host)?.y).toBe(stopped);
+});
+
+test("MOVE-005 rejects forged coordinates, invalid axes, sequence and match ID", async () => {
+  const host = await create();
+  const errors: string[] = [];
+  host.onMessage(MOVE_INPUT_ERROR, (reason) => errors.push(reason));
+  const valid = { matchId: "", seq: 1, moveX: 1, moveY: 0 };
+  for (const payload of [
+    null,
+    { ...valid, x: 900, y: 600 },
+    { ...valid, moveX: 2 },
+    { ...valid, moveY: 0.5 },
+    { ...valid, seq: -1 },
+    { ...valid, seq: 1.5 },
+    { ...valid, matchId: "old-match" },
+  ]) host.send(MOVE_INPUT, payload);
+
+  await expect.poll(() => errors).toEqual(Array(7).fill("invalid_input"));
+  expect(ownPlayer(host)).toMatchObject({ ...SPAWN_POINTS[0], moveX: 0, moveY: 0 });
+  sendMove(host, 1, 1, 0);
+  await expect.poll(() => ownPlayer(host)?.x).toBeGreaterThan(SPAWN_POINTS[0].x);
+});
+
+test("MOVE-006 rejects repeated or older sequence numbers and times out silent input", async () => {
+  const host = await create();
+  const errors: string[] = [];
+  host.onMessage(MOVE_INPUT_ERROR, (reason) => errors.push(reason));
+
+  sendMove(host, 5, 1, 0);
+  await expect.poll(() => ownPlayer(host)?.moveX).toBe(1);
+  sendMove(host, 5, -1, 0);
+  sendMove(host, 4, 0, -1);
+  await expect.poll(() => errors).toEqual(["stale_input", "stale_input"]);
+  await expect.poll(() => ownPlayer(host)?.moveX).toBe(0);
+  const stopped = ownPlayer(host)?.x;
+  expect(stopped).toBeGreaterThan(SPAWN_POINTS[0].x);
+  expect(ownPlayer(host)?.y).toBe(SPAWN_POINTS[0].y);
+  await delay(100);
+  expect(ownPlayer(host)?.x).toBe(stopped);
+});
+
+test("MOVE-007 drops a moving player and releases the slot without carrying over input", async () => {
+  const host = await create();
+  const guest = await join(host.roomId);
+  sendMove(guest, 7, -1, 0);
+  await expect.poll(() => host.state?.members.get(guest.sessionId)?.moveX).toBe(-1);
+
+  await guest.leave(false);
+  await expect.poll(() => host.state?.members.has(guest.sessionId)).toBe(false);
+  const replacement = await join(host.roomId, "Next");
+  await expect.poll(() => ownPlayer(replacement)?.x).toBe(SPAWN_POINTS[1].x);
+  expect(ownPlayer(replacement)?.slot).toBe(1);
+  await delay(130);
+  expect(ownPlayer(replacement)).toMatchObject({ ...SPAWN_POINTS[1], moveX: 0, moveY: 0 });
+  sendMove(replacement, 1, -1, 0);
+  await expect.poll(() => ownPlayer(replacement)?.x).toBeLessThan(SPAWN_POINTS[1].x);
+});
+
+test("MOVE-008 simulates both players concurrently and lets them pass through each other", async () => {
+  const host = await create();
+  const guest = await join(host.roomId);
+  let seq = 0;
+  function drive() {
+    seq += 1;
+    sendMove(host, seq, 1, 0);
+    sendMove(guest, seq, -1, 0);
+  }
+  drive();
+  const timer = setInterval(drive, 1000 / INPUT_HZ);
+  try {
+    await expect.poll(() => {
+      const first = host.state?.members.get(host.sessionId);
+      const second = host.state?.members.get(guest.sessionId);
+      return !!first && !!second && first.x > second.x + 25;
+    }, { timeout: 3500 }).toBe(true);
+    expect(ownPlayer(host)?.y).toBe(SPAWN_POINTS[0].y);
+    expect(ownPlayer(guest)?.y).toBe(SPAWN_POINTS[1].y);
+  } finally {
+    clearInterval(timer);
+    sendMove(host, seq + 1, 0, 0);
+    sendMove(guest, seq + 1, 0, 0);
+  }
+});
+
+test("MOVE-009 isolates player IDs, positions and inputs between rooms", async () => {
+  const [first, second] = await Promise.all([create(), create()]);
+  await expect.poll(() => ownPlayer(second)?.x).toBe(SPAWN_POINTS[0].x);
+  sendMove(first, 1, 1, 0);
+
+  await expect.poll(() => ownPlayer(first)?.x).toBeGreaterThan(SPAWN_POINTS[0].x);
+  expect(ownPlayer(second)).toMatchObject(SPAWN_POINTS[0]);
+  expect(first.state.members.has(second.sessionId)).toBe(false);
+  expect(second.state.members.has(first.sessionId)).toBe(false);
 });

@@ -1,8 +1,11 @@
 import { Client, CloseCode, MatchMakeError, ServerError, type Room, type SeatReservation } from "@colyseus/sdk";
 import {
-  LOBBY_JOIN_PATH, LOBBY_ROOM, MAX_PLAYERS, RoomError, normalizeNickname, normalizeRoomCode,
+  LOBBY_JOIN_PATH, LOBBY_ROOM, MAX_PLAYERS, MOVE_INPUT, MOVE_INPUT_ERROR, RoomError,
+  normalizeNickname, normalizeRoomCode,
   type LobbyState,
 } from "@rulebreak/shared";
+import { arena } from "./arena";
+import { bindMovement } from "./movement-input";
 
 type Lobby = Room<unknown, LobbyState>;
 
@@ -19,6 +22,7 @@ const roomPanel = document.querySelector<HTMLElement>("#room-panel")!;
 const roomCodeLabel = document.querySelector("#current-room-code")!;
 const memberCount = document.querySelector("#member-count")!;
 const memberList = document.querySelector("#member-list")!;
+const game = document.querySelector<HTMLElement>("#game")!;
 
 let room: Lobby | undefined;
 let busy = false;
@@ -88,11 +92,24 @@ async function connect(action: "create" | "join") {
     }
     const joined = room;
     joined.reconnection.enabled = false;
-    joined.onStateChange((state) => {
-      if (room === joined) renderState(state, joined.sessionId);
+    const stopInput = bindMovement(game, (input) => {
+      joined.send(MOVE_INPUT, { matchId: joined.state?.matchId ?? "", ...input });
     });
+    let previousRoster = "";
+    const syncState = (state: LobbyState) => {
+      if (room !== joined) return;
+      arena.syncPlayers(state.members, joined.sessionId);
+      const roster = JSON.stringify([state.hostId, Array.from(state.members.keys())]);
+      if (roster === previousRoster) return;
+      previousRoster = roster;
+      renderState(state, joined.sessionId);
+    };
+    joined.onStateChange(syncState);
+    joined.onMessage(MOVE_INPUT_ERROR, () => showError("服务端拒绝了本次移动输入。"));
     joined.onLeave((code) => {
       if (room !== joined) return;
+      stopInput();
+      arena.syncPlayers();
       room = undefined;
       roomCodeLabel.textContent = "";
       memberCount.textContent = "";
@@ -101,8 +118,9 @@ async function connect(action: "create" | "join") {
       if (code !== CloseCode.CONSENTED) showError("连接已断开，请重新创建或加入房间。");
       updateControls();
     });
-    if (joined.state?.members) renderState(joined.state, joined.sessionId);
+    if (joined.state?.members) syncState(joined.state);
     status.textContent = "已连接到房间";
+    game.focus({ preventScroll: true });
   } catch (error) {
     status.textContent = "当前未加入房间";
     showError(connectionError(error));

@@ -9,8 +9,8 @@ body {
 }
 
 main {
-  width: min(40rem, calc(100% - 2rem));
-  margin: 3rem auto;
+  width: min(76rem, calc(100% - 2rem));
+  margin: 1.5rem auto;
 }
 
 h1 {
@@ -88,6 +88,42 @@ h1 {
 
 #game {
   width: 100%;
-  aspect-ratio: 16 / 9;
+  aspect-ratio: 3 / 2;
   outline: 1px solid #395365;
+}
+
+#game:focus-visible {
+  outline: 2px solid #85ded1;
+  outline-offset: 3px;
+}
+
+#arena-panel {
+  min-width: 0;
+}
+
+#arena-panel h2 {
+  margin: 0;
+}
+
+#movement-help {
+  color: #a9c5d2;
+}
+
+@media (min-width: 60rem) {
+  main {
+    display: grid;
+    grid-template-columns: minmax(16rem, 21rem) minmax(0, 1fr);
+    gap: 0.7rem 1.4rem;
+    align-items: start;
+  }
+
+  main > :not(#arena-panel) {
+    grid-column: 1;
+    margin-top: 0;
+  }
+
+  #arena-panel {
+    grid-column: 2;
+    grid-row: 1 / span 6;
+  }
 }
