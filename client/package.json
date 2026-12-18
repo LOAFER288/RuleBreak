@@ -9,6 +9,7 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
+    "@colyseus/sdk": "0.18.10",
     "@rulebreak/shared": "0.1.0",
     "phaser": "4.3.0"
   },

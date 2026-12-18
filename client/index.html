@@ -8,6 +8,25 @@
   <body>
     <main>
       <h1 id="project-name">RuleBreak</h1>
+      <p id="connection-status" role="status">当前未加入房间</p>
+      <p id="room-error" role="alert" hidden></p>
+      <form id="lobby-form" class="room-panel">
+        <fieldset id="lobby-controls">
+          <legend>多人房间</legend>
+          <label for="nickname">昵称</label>
+          <input id="nickname" name="nickname" placeholder="最多 16 字符" autocomplete="off" />
+          <button id="create-room" type="button">创建房间</button>
+          <label for="room-code">房间码</label>
+          <input id="room-code" name="room-code" placeholder="6 位房间码" autocomplete="off" spellcheck="false" />
+          <button id="join-room" type="submit">加入房间</button>
+        </fieldset>
+      </form>
+      <section id="room-panel" class="room-panel" aria-labelledby="room-heading" hidden>
+        <h2 id="room-heading">房间 <strong id="current-room-code"></strong></h2>
+        <p id="member-count"></p>
+        <ul id="member-list" aria-label="成员名单"></ul>
+        <button id="leave-room" type="button">离开房间</button>
+      </section>
       <p id="status" role="status">正在启动 Phaser…</p>
       <div id="game" aria-label="Phaser 测试画布"></div>
     </main>

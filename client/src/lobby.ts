@@ -1,0 +1,132 @@
+import { Client, CloseCode, MatchMakeError, ServerError, type Room, type SeatReservation } from "@colyseus/sdk";
+import {
+  LOBBY_JOIN_PATH, LOBBY_ROOM, MAX_PLAYERS, RoomError, normalizeNickname, normalizeRoomCode,
+  type LobbyState,
+} from "@rulebreak/shared";
+
+type Lobby = Room<unknown, LobbyState>;
+
+const sdk = new Client(import.meta.env.VITE_SERVER_URL || "http://127.0.0.1:2567");
+const form = document.querySelector<HTMLFormElement>("#lobby-form")!;
+const controls = document.querySelector<HTMLFieldSetElement>("#lobby-controls")!;
+const nicknameInput = document.querySelector<HTMLInputElement>("#nickname")!;
+const codeInput = document.querySelector<HTMLInputElement>("#room-code")!;
+const createButton = document.querySelector<HTMLButtonElement>("#create-room")!;
+const leaveButton = document.querySelector<HTMLButtonElement>("#leave-room")!;
+const status = document.querySelector("#connection-status")!;
+const errorBox = document.querySelector<HTMLElement>("#room-error")!;
+const roomPanel = document.querySelector<HTMLElement>("#room-panel")!;
+const roomCodeLabel = document.querySelector("#current-room-code")!;
+const memberCount = document.querySelector("#member-count")!;
+const memberList = document.querySelector("#member-list")!;
+
+let room: Lobby | undefined;
+let busy = false;
+
+function showError(message: string) {
+  errorBox.textContent = message;
+  errorBox.hidden = !message;
+}
+
+function updateControls() {
+  form.hidden = room !== undefined;
+  roomPanel.hidden = room === undefined;
+  controls.disabled = busy;
+  leaveButton.disabled = busy;
+}
+
+function renderState(state: LobbyState, sessionId: string) {
+  roomCodeLabel.textContent = state.roomCode;
+  memberCount.textContent = `${state.members.size} / ${MAX_PLAYERS} 人`;
+  memberList.replaceChildren(...Array.from(state.members, ([id, member]) => {
+    const item = document.createElement("li");
+    item.textContent = member.nickname;
+    if (id === state.hostId) item.append("（房主）");
+    if (id === sessionId) item.append("（你）");
+    return item;
+  }));
+}
+
+function connectionError(error: unknown) {
+  const code = error instanceof ServerError ? error.status ?? error.code
+    : error instanceof MatchMakeError ? error.code : undefined;
+  switch (code) {
+    case RoomError.invalidNickname: return "请输入 1–16 个字符的有效昵称。";
+    case RoomError.invalidCode: return "请输入有效的 6 位房间码。";
+    case RoomError.notFound: return "房间不存在或已失效。";
+    case RoomError.full: return "房间已满（最多 8 人）。";
+    case RoomError.locked: return "房间当前不可加入。";
+    default: return "连接失败，请确认服务端已启动后重试。";
+  }
+}
+
+async function connect(action: "create" | "join") {
+  if (busy || room) return;
+  const nickname = normalizeNickname(nicknameInput.value);
+  if (!nickname) {
+    showError("请输入 1–16 个字符的有效昵称。");
+    nicknameInput.focus();
+    return;
+  }
+  const roomCode = normalizeRoomCode(codeInput.value);
+  if (action === "join" && !roomCode) {
+    showError("请输入有效的 6 位房间码。");
+    codeInput.focus();
+    return;
+  }
+
+  busy = true;
+  showError("");
+  updateControls();
+  status.textContent = "正在连接…";
+  try {
+    if (action === "create") {
+      room = await sdk.create<LobbyState>(LOBBY_ROOM, { nickname });
+    } else {
+      const response = await sdk.http.post(LOBBY_JOIN_PATH, { body: { roomCode, nickname } });
+      room = await sdk.consumeSeatReservation<LobbyState>(response.data as SeatReservation);
+    }
+    const joined = room;
+    joined.reconnection.enabled = false;
+    joined.onStateChange((state) => {
+      if (room === joined) renderState(state, joined.sessionId);
+    });
+    joined.onLeave((code) => {
+      if (room !== joined) return;
+      room = undefined;
+      roomCodeLabel.textContent = "";
+      memberCount.textContent = "";
+      memberList.replaceChildren();
+      status.textContent = code === CloseCode.CONSENTED ? "已离开房间" : "已与房间断开连接";
+      if (code !== CloseCode.CONSENTED) showError("连接已断开，请重新创建或加入房间。");
+      updateControls();
+    });
+    if (joined.state?.members) renderState(joined.state, joined.sessionId);
+    status.textContent = "已连接到房间";
+  } catch (error) {
+    status.textContent = "当前未加入房间";
+    showError(connectionError(error));
+  } finally {
+    busy = false;
+    updateControls();
+  }
+}
+
+createButton.addEventListener("click", () => void connect("create"));
+form.addEventListener("submit", (event) => {
+  event.preventDefault();
+  void connect("join");
+});
+leaveButton.addEventListener("click", async () => {
+  if (!room || busy) return;
+  busy = true;
+  updateControls();
+  try {
+    await room.leave();
+  } catch {
+    showError("暂时无法离开房间，请重试。");
+  } finally {
+    busy = false;
+    updateControls();
+  }
+});

@@ -1,5 +1,6 @@
 import Phaser from "phaser";
 import { PROJECT_NAME } from "@rulebreak/shared";
+import "./lobby";
 import "./style.css";
 
 document.querySelector("#project-name")!.textContent = PROJECT_NAME;

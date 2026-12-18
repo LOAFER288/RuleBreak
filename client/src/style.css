@@ -17,6 +17,71 @@ h1 {
   margin: 0;
 }
 
+.room-panel {
+  padding: 1rem;
+  border: 1px solid #395365;
+  border-radius: 0.5rem;
+  background: #162530;
+}
+
+.room-panel fieldset {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.6rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.room-panel label {
+  grid-column: 1 / -1;
+}
+
+.room-panel input,
+.room-panel button {
+  padding: 0.55rem 0.7rem;
+  font: inherit;
+}
+
+.room-panel input {
+  min-width: 0;
+  color: inherit;
+  background: #101820;
+  border: 1px solid #587486;
+  border-radius: 0.25rem;
+}
+
+.room-panel button {
+  color: #102326;
+  background: #85ded1;
+  border: 0;
+  border-radius: 0.25rem;
+  cursor: pointer;
+}
+
+.room-panel button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.room-panel h2 {
+  margin-top: 0;
+}
+
+#current-room-code {
+  color: #9cebe0;
+  font-family: ui-monospace, monospace;
+  letter-spacing: 0.12em;
+}
+
+#member-list {
+  overflow-wrap: anywhere;
+}
+
+#room-error {
+  color: #ffc894;
+}
+
 #status {
   color: #a9c5d2;
 }
