@@ -21,22 +21,22 @@ function fight(positions: [string, number, number, number?][], config: Partial<M
   return { combat, players, projectiles, act, step, steps };
 }
 
-function reflect(config: Partial<MeleeDefenseConfig> = {}) {
+function reflect(config: Partial<MeleeDefenseConfig> = {}, guardAimY = 0) {
   const f = fight([["a", 100, 100], ["b", 190, 100]], config);
   f.act("a", "shoot", 1);
   f.step();
   const [id] = f.projectiles.keys();
-  f.act("b", "melee", -1);
+  f.act("b", "melee", -1, guardAimY);
   f.step();
   const result = f.step();
   return { ...f, id, result };
 }
 
-test("PARRY-001 preserves projectile ID, transfers its owner and can hit its original shooter", () => {
-  const f = reflect();
+test("PARRY-001 reverses a straight shot with off-axis aim, preserves its ID and changes its owner", () => {
+  const f = reflect({}, 0.5);
   expect(f.result.hits).toEqual([]);
   expect(f.result.events).toMatchObject([{ type: "reflect", defenderId: "b", previousOwnerId: "a", projectileId: f.id,
-    position: { x: 125, y: 100 } }]);
+    position: { x: 125, y: 100 }, aim: { x: -1, y: 0 } }]);
   expect(f.projectiles.get(f.id)).toMatchObject({ ownerId: "b", aimX: -1, x: 123, reflections: 1 });
   const hits = f.steps(4).flatMap(r => r.hits);
   expect(hits).toMatchObject([{ attackerId: "b", targetId: "a", baseDamage: 18 }]);
@@ -191,24 +191,12 @@ test("PARRY-013 reaching the reflection limit can pass through when blocking is 
   ]);
 });
 
-test("PARRY-014 multiple reflections use current damage and keep the original total travel budget", () => {
+test("PARRY-014 multiple reflections reverse the current heading and use current damage", () => {
   const f = reflect({ maxReflections: 2, damageMultiplier: 1.5 });
   f.act("a", "melee", 1);
   expect(f.step().events).toContainEqual(expect.objectContaining({ type: "reflect", defenderId: "a" }));
-  expect(f.projectiles.get(f.id)).toMatchObject({ ownerId: "a", reflections: 2, x: 132 });
+  expect(f.projectiles.get(f.id)).toMatchObject({ ownerId: "a", aimX: 1, reflections: 2, x: 132 });
   expect(f.steps(10).flatMap(r => r.hits)).toMatchObject([{ attackerId: "a", targetId: "b", baseDamage: 40.5 }]);
-  // With a diagonal deflection the projectile can exhaust distance inside the arena.
-  const diagonal = fight([["a", 375, 100], ["b", 450, 100]]);
-  diagonal.act("a", "shoot", 1);
-  diagonal.act("b", "melee", -1, 1);
-  diagonal.step();
-  diagonal.players.get("a")!.y = 70;
-  const hit = diagonal.step().events.find(e => e.type === "reflect")!;
-  expect(hit).toBeDefined();
-  expect(diagonal.steps(42).flatMap(r => r.hits)).toEqual([]);
-  expect(diagonal.projectiles.size).toBe(1);
-  diagonal.step();
-  expect(diagonal.projectiles.size).toBe(0);
 });
 
 test("PARRY-015 defense works during dash, and departing current owners clear defense and their projectile", () => {
@@ -279,4 +267,75 @@ test("PARRY-019 a projectile can be intercepted as it emerges from a wall's shad
   expect(defenseContact({ x: 250, y: 260 }, { x: 0, y: -55 }, { x: 278, y: 218 },
     { x: -Math.SQRT1_2, y: Math.SQRT1_2 }, 65, MELEE_DEFENSE.halfAngle, 1))
     .toBeCloseTo((260 - (218 + 12 * 28 / 18)) / 55);
+});
+
+test("PARRY-021 diagonal shots reverse both direction components and do not follow a moving shooter", () => {
+  const f = fight([["a", 160, 100], ["b", 240, 160]]);
+  f.act("a", "shoot", 4, 3);
+  f.steps(3);
+  f.act("b", "melee", -1);
+  const { events } = f.step();
+  const reflection = events.find(e => e.type === "reflect");
+  expect(reflection).toMatchObject({ aim: { x: -0.8, y: -0.6 } });
+  expect(reflection?.position.x).toBeCloseTo(188);
+  expect(reflection?.position.y).toBeCloseTo(121);
+  const projectile = [...f.projectiles.values()][0];
+  expect(projectile.x).toBeCloseTo(187.2);
+  expect(projectile.y).toBeCloseTo(120.4);
+  f.players.get("a")!.y = 125;
+  expect(f.steps(4).flatMap(r => r.hits)).toEqual([]);
+  expect(projectile.x).toBeCloseTo(158.4);
+  expect(projectile.y).toBeCloseTo(98.8);
+  expect(f.steps(40).flatMap(r => r.hits)).toEqual([]);
+  expect(f.projectiles.size).toBe(0);
+});
+
+test("PARRY-022 a shot reflected after 255 px can still reach its stationary original shooter", () => {
+  const f = fight([["a", 160, 100], ["b", 480, 100]]);
+  f.act("a", "shoot", 1);
+  f.steps(28);
+  f.act("b", "melee", -1, 0.5);
+  expect(f.step().events).toContainEqual(expect.objectContaining({
+    type: "reflect", position: { x: 415, y: 100 },
+  }));
+  const hits = f.steps(32).flatMap(r => r.hits);
+  expect(hits).toMatchObject([{ attackerId: "b", targetId: "a", position: { x: 172, y: 100 } }]);
+  expect(f.projectiles.size).toBe(0);
+});
+
+test("PARRY-023 the renewed 400 px budget starts at contact and caps the return segment exactly", () => {
+  for (const x of [123, 122.99]) {
+    const f = fight([["a", 350, 100], ["b", 600, 100], ["target", x, 100]]);
+    f.act("a", "shoot", 1);
+    f.steps(20);
+    f.act("b", "melee", -1);
+    expect(f.step().events).toContainEqual(expect.objectContaining({
+      type: "reflect", position: { x: 535, y: 100 },
+    }));
+    f.players.get("a")!.y = 60;
+    expect(f.steps(43).flatMap(r => r.hits)).toEqual([]);
+    expect([...f.projectiles.values()][0].x).toBeCloseTo(144);
+    const { hits } = f.step();
+    if (x === 123) {
+      expect(hits).toMatchObject([{ targetId: "target", position: { x: 135, y: 100 } }]);
+    } else {
+      expect(hits).toEqual([]);
+    }
+    expect(f.projectiles.size).toBe(0);
+  }
+});
+
+test("PARRY-024 a wall on the return path absorbs the reflected shot before it reaches a player", () => {
+  const f = fight([["a", 390, 300], ["b", 535, 300], ["target", 230, 300]]);
+  f.act("a", "shoot", 1);
+  f.steps(8);
+  f.act("b", "melee", -1);
+  expect(f.step().events).toContainEqual(expect.objectContaining({
+    type: "reflect", position: { x: 470, y: 300 },
+  }));
+  f.players.get("a")!.y = 205;
+  expect(f.steps(12).flatMap(r => r.hits)).toEqual([]);
+  expect([...f.projectiles.values()][0].x).toBeCloseTo(361);
+  expect(f.steps(20).flatMap(r => r.hits)).toEqual([]);
+  expect(f.projectiles.size).toBe(0);
 });

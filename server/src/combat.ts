@@ -17,7 +17,7 @@ type Hit = {
   baseDamage: number;
 };
 type AttackRequest = { aim: Position; receivedAt: number };
-type Projectile = { state: ProjectileState; speed: number; damage: number; remaining: number };
+type Projectile = { state: ProjectileState; speed: number; damage: number; initialRange: number; remaining: number };
 type Defense = { aim: Position; ticks: number; interactions: number };
 type Flight = { id: string; projectile: Projectile; time: number };
 type Contact = {
@@ -88,7 +88,8 @@ export class Combat {
         events.push({ type: "attack", kind: "shoot", attackerId: id, origin, aim: shoot.aim });
         const state = { ...origin, ownerId: id, aimX: shoot.aim.x, aimY: shoot.aim.y, reflections: 0 };
         this.projectiles.set(String(++this.nextProjectileId),
-          { state, speed: ATTACK.shoot.speed, damage: ATTACK.shoot.damage, remaining: ATTACK.shoot.range });
+          { state, speed: ATTACK.shoot.speed, damage: ATTACK.shoot.damage,
+            initialRange: ATTACK.shoot.range, remaining: ATTACK.shoot.range });
       }
       if (player.meleeCooldownTicks > 0) player.meleeCooldownTicks--;
       if (player.shootCooldownTicks > 0) player.shootCooldownTicks--;
@@ -216,16 +217,18 @@ export class Combat {
   private defend(id: string, projectile: Projectile, contact: NonNullable<Contact["defender"]>, position: Position) {
     const { state } = projectile;
     const previousOwnerId = state.ownerId;
-    const { aim } = contact.defense;
     contact.defense.interactions--;
     const type = state.reflections < this.defenseConfig.maxReflections ? "reflect" : "block";
+    let aim = contact.defense.aim;
     if (type === "reflect") {
       state.ownerId = contact.id;
-      state.aimX = aim.x;
-      state.aimY = aim.y;
+      state.aimX = 0 - state.aimX;
+      state.aimY = 0 - state.aimY;
       state.reflections++;
       projectile.damage *= this.defenseConfig.damageMultiplier;
       projectile.speed *= this.defenseConfig.speedMultiplier;
+      projectile.remaining = projectile.initialRange;
+      aim = { x: state.aimX, y: state.aimY };
     }
     return { type, defenderId: contact.id, projectileId: id, previousOwnerId, position, aim } as const;
   }

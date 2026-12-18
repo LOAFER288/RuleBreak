@@ -65,8 +65,8 @@ Phase 1 只接入 create、join、移动 input、退出与断线清理。校验�
 **Phase 2.2.1** 沿用 `input` 形状。客户端只提交挥砍意图，所有权、目标、反弹次数、倍率及防御结果由服务端决定。
 
 - 权威 `members` 增加 `defenseTicks, defenseAimX, defenseAimY`，有剩余时间和额度才显示有效扇形。扇形中心用该玩家的权威位置。20 Hz 状态同步可能跳过当步消耗的窗口。
-- `projectiles` 增加 `aimX, aimY, reflections`。弹反更新同一 ID 的所有者、位置和方向。格挡、命中或到达生命周期边界删除弹道。
-- `combat-events` 新增 `reflect` 和 `block`，两者均带 `defenderId, projectileId, previousOwnerId, position, aim`。同一事件继续按房间连接及事件批号去重。收到格挡事件时，客户端播放效果，弹道去留以权威状态为准。
+- `projectiles` 增加 `aimX, aimY, reflections`。弹反更新同一 ID 的所有者、位置和方向，方向为来弹方向反转 180°。服务端重置完整初始射程，并使用该模拟步剩余时间继续飞行。格挡、命中或到达生命周期边界删除弹道。
+- `combat-events` 新增 `reflect` 和 `block`，两者均带 `defenderId, projectileId, previousOwnerId, position, aim`。`position` 为接触点，弹反事件的 `aim` 为回弹方向，格挡事件的 `aim` 为防御的锁定方向。同一事件继续按房间连接及事件批号去重。收到格挡事件时，客户端播放效果，弹道去留以权威状态为准。
 - `hit` 新增 `damage`，即命中时的候选伤害。`attackerId` 为命中时的当前所有者，HUD 直接显示服务端给出的预期伤害。
 
 ## 4. 恢复与同步演进

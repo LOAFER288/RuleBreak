@@ -23,14 +23,20 @@ export async function verifyDefense({ a, b, read, teal, orange, key, sleep, wait
       document.querySelector("#game").focus();
     })()`);
   }
-  async function pixels(browser, rgb) {
+  async function pixels(browser, rgb, track = null) {
     return browser.evalJS(`(() => {
       const canvas = document.querySelector("canvas"), width = canvas.width;
       const pixels = canvas.getContext("2d").getImageData(0, 0, width, canvas.height).data;
+      const path = ${JSON.stringify(track)};
       let n = 0, minX = width, maxX = -1;
       for (let i = 0; i < pixels.length; i += 4) {
         if (pixels[i] !== ${rgb[0]} || pixels[i + 1] !== ${rgb[1]} || pixels[i + 2] !== ${rgb[2]}) continue;
         const x = i / 4 % width;
+        if (path) {
+          if (x < path.x + 40 || x > path.x + 105) continue;
+          const y = Math.floor(i / 4 / width);
+          if (Math.abs(y - (path.y + (x - path.x) * path.slope)) > 6) continue;
+        }
         minX = Math.min(x, minX);
         maxX = Math.max(x, maxX);
         n++;
@@ -73,12 +79,12 @@ export async function verifyDefense({ a, b, read, teal, orange, key, sleep, wait
     await browser.call("Input.dispatchMouseEvent", { type: "mousePressed", button, clickCount: 1, ...point });
     await browser.call("Input.dispatchMouseEvent", { type: "mouseReleased", button, clickCount: 1, ...point });
   }
-  async function defendIncoming(p, q) {
+  async function defendIncoming(p, q, guardPoint = p) {
     await waitFor(async () => {
       const sample = await pixels(b, bullet);
       return sample.n && sample.maxX >= q.x - 103;
     });
-    await click(b, "right", p);
+    await click(b, "right", guardPoint);
   }
 
   await Promise.all([move(0, "x", 393), move(1, "x", 560)]);
@@ -87,7 +93,7 @@ export async function verifyDefense({ a, b, read, teal, orange, key, sleep, wait
   await ready();
 
   await click(a, "left", q);
-  await defendIncoming(p, q);
+  await defendIncoming(p, q, { x: q.x - 100, y: q.y + 45 });
   await bothSee(reflected);
   const initial = await pixels(a, reflected);
   assert(initial.n > 0);
@@ -178,4 +184,21 @@ export async function verifyDefense({ a, b, read, teal, orange, key, sleep, wait
     assert.equal((await pixels(browser, reflected)).n, 0);
   }
   console.log("Cover destroyed the incoming shot and prevented defensive interception");
+
+  await ready();
+  await resetLogs();
+  await move(0, "x", 390);
+  await Promise.all([move(0, "y", 90), move(1, "y", 166)]);
+  await move(0, "x", 150);
+  const shooter = await own(0);
+  const defender = await own(1);
+  const separation = Math.hypot(defender.x - shooter.x, defender.y - shooter.y);
+  assert(separation - 65 > 200 && separation - 65 < 400, JSON.stringify({ shooter, defender }));
+  const path = { x: shooter.x, y: shooter.y, slope: (defender.y - shooter.y) / (defender.x - shooter.x) };
+  await click(a, "left", defender);
+  await defendIncoming(shooter, defender, { x: defender.x - 120, y: defender.y + 42 });
+  await Promise.all(browsers.map(browser => waitFor(async () => (await pixels(browser, reflected, path)).n > 0)));
+  await awaitFeedback(/Phase21-B 远程命中 Phase21-A/);
+  assert.match(await sameFeedback(), /Phase21-B 弹反了 Phase21-A 的子弹.*Phase21-B 远程命中 Phase21-A/);
+  console.log("Off-axis guard reversed a diagonal shot after more than 200 px; both saw it retrace the path and hit");
 }
