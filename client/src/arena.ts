@@ -1,7 +1,7 @@
 import Phaser from "phaser";
 import {
-  ARENA_HEIGHT, ARENA_WIDTH, ATTACK, PLAYER_RADIUS, WALLS,
-  type CombatEvent, type LobbyMember, type ProjectileState,
+  ARENA_HEIGHT, ARENA_WIDTH, ATTACK, MELEE_DEFENSE, PLAYER_RADIUS, WALLS,
+  type CombatEvent, type LobbyMember, type Position, type ProjectileState,
 } from "@rulebreak/shared";
 
 const playerColors = [0x66e1d3, 0xffab66, 0xaf9aff, 0xf477a8, 0x80c87c, 0x62aaff, 0xffd760, 0xdbc1af];
@@ -54,7 +54,7 @@ class ArenaScene extends Phaser.Scene {
   showCombat(events: CombatEvent[]) {
     const now = performance.now();
     for (const event of events) {
-      const duration = event.type === "hit" ? 230 : event.kind === "melee" ? 190 : 140;
+      const duration = event.type === "attack" ? (event.kind === "melee" ? 190 : 140) : 230;
       this.effects.push({ event, expiresAt: now + duration });
     }
   }
@@ -64,7 +64,14 @@ class ArenaScene extends Phaser.Scene {
     if (!graphics) return;
     graphics.clear();
     for (const projectile of this.projectiles?.values() ?? []) {
-      graphics.fillStyle(0xfbe29c).fillCircle(projectile.x, projectile.y, 3);
+      if (projectile.reflections > 0) {
+        graphics.lineStyle(3, 0xf472d0);
+        graphics.lineBetween(projectile.x - projectile.aimX * 9, projectile.y - projectile.aimY * 9,
+          projectile.x, projectile.y);
+        graphics.fillStyle(0xf472d0).fillCircle(projectile.x, projectile.y, 4);
+      } else {
+        graphics.fillStyle(0xfbe29c).fillCircle(projectile.x, projectile.y, 3);
+      }
     }
     const now = performance.now();
     this.effects = this.effects.filter(effect => effect.expiresAt > now);
@@ -77,18 +84,10 @@ class ArenaScene extends Phaser.Scene {
           graphics.lineBetween(origin.x + aim.x * 12, origin.y + aim.y * 12,
             origin.x + aim.x * 25, origin.y + aim.y * 25);
         } else {
-          const angle = Math.atan2(aim.y, aim.x);
           const { range, halfAngle } = ATTACK.melee;
-          graphics.fillStyle(0xa8eefb, 0.22 * opacity);
-          graphics.lineStyle(2, 0xa8eefb, opacity);
-          graphics.beginPath();
-          graphics.moveTo(origin.x, origin.y);
-          graphics.arc(origin.x, origin.y, range, angle - halfAngle, angle + halfAngle);
-          graphics.closePath();
-          graphics.fillPath();
-          graphics.strokePath();
+          this.drawSector(graphics, origin, Math.atan2(aim.y, aim.x), range, halfAngle, 0xa8eefb, opacity);
         }
-      } else {
+      } else if (event.type === "hit") {
         const target = this.members?.get(event.targetId);
         if (target) graphics.fillStyle(0xffffff, 0.65 * opacity).fillCircle(target.x, target.y, PLAYER_RADIUS);
         const { position, knockback } = event;
@@ -97,8 +96,44 @@ class ArenaScene extends Phaser.Scene {
         if (knockback) {
           graphics.lineBetween(knockback.from.x, knockback.from.y, knockback.to.x, knockback.to.y);
         }
+      } else {
+        const { x, y } = event.position;
+        if (event.type === "reflect") {
+          const { aim } = event;
+          graphics.lineStyle(3, 0xf472d0, opacity);
+          graphics.strokeCircle(x, y, 10);
+          graphics.lineBetween(x, y, x + aim.x * 21, y + aim.y * 21);
+        } else {
+          graphics.lineStyle(3, 0xffce52, opacity);
+          graphics.lineBetween(x - 8, y - 8, x + 8, y + 8);
+          graphics.lineBetween(x - 8, y + 8, x + 8, y - 8);
+        }
       }
     }
+    for (const member of this.members?.values() ?? []) {
+      if (member.defenseTicks <= 0) continue;
+      const angle = Math.atan2(member.defenseAimY, member.defenseAimX) - MELEE_DEFENSE.halfAngle;
+      const span = MELEE_DEFENSE.halfAngle * 2 / 5;
+      graphics.lineStyle(3, 0x64ffe1);
+      for (let segment = 0; segment < 5; segment++) {
+        const start = angle + segment * span;
+        graphics.beginPath();
+        graphics.arc(member.x, member.y, MELEE_DEFENSE.radius, start, start + span * 0.72);
+        graphics.strokePath();
+      }
+    }
+  }
+
+  private drawSector(graphics: Phaser.GameObjects.Graphics, origin: Position, angle: number,
+    radius: number, halfAngle: number, color: number, opacity: number) {
+    graphics.fillStyle(color, 0.22 * opacity);
+    graphics.lineStyle(2, color, opacity);
+    graphics.beginPath();
+    graphics.moveTo(origin.x, origin.y);
+    graphics.arc(origin.x, origin.y, radius, angle - halfAngle, angle + halfAngle);
+    graphics.closePath();
+    graphics.fillPath();
+    graphics.strokePath();
   }
 
   private renderPlayers() {

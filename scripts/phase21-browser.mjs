@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
 import { verifyCombat } from "./phase22-browser.mjs";
+import { verifyDefense } from "./phase22-defense-browser.mjs";
 const sleep = ms => new Promise(r=>setTimeout(r,ms));
 const chrome = process.env.CHROME_PATH || "C:/Program Files/Google/Chrome/Application/chrome.exe";
 const serverPort = Number(process.env.RULEBREAK_TEST_SERVER_PORT ?? 2567);
@@ -67,7 +68,9 @@ try{
    assert(walls.every(p=>p[0]===72&&p[1]===97&&p[2]===115));
  }
  console.log("same four walls and both player positions");
- if (process.argv.includes("--combat")) {
+ if (process.argv.includes("--defense")) {
+   await verifyDefense({ a, b, read, teal, orange, key, aim, sleep, waitFor, code, serverPort });
+ } else if (process.argv.includes("--combat")) {
    await verifyCombat({ a, b, read, teal, orange, key, aim, sleep, waitFor });
  } else {
  await a.evalJS("document.querySelector('#game').focus()");await key(a,"KeyD",true);await waitFor(async()=> (await read(a)).x>=293);await key(a,"KeyD",false);await sleep(120);

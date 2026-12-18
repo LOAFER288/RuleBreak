@@ -62,6 +62,13 @@ Phase 1 只接入 create、join、移动 input、退出与断线清理。校验�
 
 客户端以公开试验参数显示预期伤害，服务端命中记录供 Phase 2.3 接入扣血。
 
+**Phase 2.2.1** 沿用 `input` 形状。客户端只提交挥砍意图，所有权、目标、反弹次数、倍率及防御结果由服务端决定。
+
+- 权威 `members` 增加 `defenseTicks, defenseAimX, defenseAimY`，有剩余时间和额度才显示有效扇形。扇形中心用该玩家的权威位置。20 Hz 状态同步可能跳过当步消耗的窗口。
+- `projectiles` 增加 `aimX, aimY, reflections`。弹反更新同一 ID 的所有者、位置和方向。格挡、命中或到达生命周期边界删除弹道。
+- `combat-events` 新增 `reflect` 和 `block`，两者均带 `defenderId, projectileId, previousOwnerId, position, aim`。同一事件继续按房间连接及事件批号去重。收到格挡事件时，客户端播放效果，弹道去留以权威状态为准。
+- `hit` 新增 `damage`，即命中时的候选伤害。`attackerId` 为命中时的当前所有者，HUD 直接显示服务端给出的预期伤害。
+
 ## 4. 恢复与同步演进
 
 - 断线即撤销控制、碰撞、占领资格并处理房主迁移。Phase 5 接入 [GDD 第 7 节](GDD.md) 的完整恢复。恢复后废弃旧连接输入，参战时间不早于断线时刻加正常复活时长，死亡者还须满足原复活截止时间。

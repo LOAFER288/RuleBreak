@@ -25,9 +25,15 @@ const Member = schema({
   dashCooldownTicks: t.uint16().default(0),
   shootCooldownTicks: t.uint8().default(0),
   meleeCooldownTicks: t.uint8().default(0),
+  defenseTicks: t.uint16().default(0),
+  defenseAimX: t.float32().default(1),
+  defenseAimY: t.float32().default(0),
 });
 
-const Projectile = schema({ x: t.float32(), y: t.float32(), ownerId: t.string() });
+const Projectile = schema({
+  x: t.float32(), y: t.float32(), ownerId: t.string(),
+  aimX: t.float32(), aimY: t.float32(), reflections: t.uint16(),
+});
 
 const State = schema({
   roomCode: t.string(),
@@ -73,6 +79,10 @@ export class LobbyRoom extends Room<{ state: InstanceType<typeof State> }> {
       if (existing) {
         existing.x = state.x;
         existing.y = state.y;
+        existing.ownerId = state.ownerId;
+        existing.aimX = state.aimX;
+        existing.aimY = state.aimY;
+        existing.reflections = state.reflections;
       } else {
         this.state.projectiles.set(id, new Projectile(state));
       }
@@ -172,6 +182,14 @@ export class LobbyRoom extends Room<{ state: InstanceType<typeof State> }> {
       if (!member.dashTicks) this.dashDirections.delete(id);
     }
     const { events } = this.combat.step(this.state.members, now - inputTimeoutMs);
+    for (const [id, member] of this.state.members) {
+      const defense = this.combat.activeDefense(id);
+      member.defenseTicks = defense?.ticks ?? 0;
+      if (defense) {
+        member.defenseAimX = defense.aim.x;
+        member.defenseAimY = defense.aim.y;
+      }
+    }
     this.tick++;
     if (events.length) this.broadcast(COMBAT_EVENTS, {
       matchId: this.state.matchId, eventId: this.tick, timeMs: this.tick * 1000 / SIMULATION_HZ, events,

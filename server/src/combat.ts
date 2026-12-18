@@ -1,11 +1,11 @@
 import {
-  ATTACK, SIMULATION_HZ, unitDirection, type AttackKind, type CombatCooldowns,
-  type CombatEvent, type MoveInput, type Position, type ProjectileState,
+  ATTACK, MELEE_DEFENSE, SIMULATION_HZ, unitDirection, type AttackKind, type CombatCooldowns,
+  type CombatEvent, type MeleeDefenseConfig, type MoveInput, type Position, type ProjectileState,
 } from "@rulebreak/shared";
-import { traceProjectile, wallBetween } from "./combat-collision.ts";
+import { defenseContact, inSector, traceProjectile, wallBetween } from "./combat-collision.ts";
 import { movePlayer } from "./movement.ts";
 
-type CombatPlayer = Position & CombatCooldowns;
+type CombatPlayer = Position & CombatCooldowns & { slot?: number };
 type Hit = {
   kind: AttackKind;
   attackerId: string;
@@ -17,9 +17,24 @@ type Hit = {
   baseDamage: number;
 };
 type AttackRequest = { aim: Position; receivedAt: number };
-type Projectile = { state: ProjectileState; aim: Position; remaining: number };
-const projectileStep = ATTACK.shoot.speed / SIMULATION_HZ;
+type Projectile = { state: ProjectileState; speed: number; damage: number; remaining: number };
+type Defense = { aim: Position; ticks: number; interactions: number };
+type Flight = { id: string; projectile: Projectile; time: number };
+type Contact = {
+  time: number;
+  distance: number;
+  position: Position;
+  targetId?: string;
+  defender?: { id: string; defense: Defense };
+  endsFlight: boolean;
+};
+const sameTime = 1e-9;
 const meleeCos = Math.cos(ATTACK.melee.halfAngle);
+function hitEvent(hit: Hit): Extract<CombatEvent, { type: "hit" }> {
+  return { type: "hit", kind: hit.kind, attackerId: hit.attackerId, targetId: hit.targetId,
+    position: hit.position, damage: hit.baseDamage };
+}
+
 interface ProjectileStates {
   set(id: string, state: ProjectileState): void;
   delete(id: string): void;
@@ -29,11 +44,14 @@ interface ProjectileStates {
 export class Combat {
   private readonly pending = new Map<string, Partial<Record<AttackKind, AttackRequest>>>();
   private readonly projectiles = new Map<string, Projectile>();
+  private readonly defenses = new Map<string, Defense>();
   private readonly projectileStates: ProjectileStates;
+  private readonly defenseConfig: MeleeDefenseConfig;
   private nextProjectileId = 0;
 
-  constructor(projectileStates: ProjectileStates) {
+  constructor(projectileStates: ProjectileStates, defenseConfig: MeleeDefenseConfig = MELEE_DEFENSE) {
     this.projectileStates = projectileStates;
+    this.defenseConfig = { ...defenseConfig };
   }
 
   receive(id: string, player: CombatPlayer, input: MoveInput, previous: MoveInput | undefined, receivedAt: number) {
@@ -50,7 +68,9 @@ export class Combat {
   step(players: ReadonlyMap<string, CombatPlayer>, inputExpiresAt: number) {
     const events: CombatEvent[] = [];
     const hits: Hit[] = [];
-    for (const [id, player] of players) {
+    const ordered = new Map([...players].sort(([a, first], [b, second]) =>
+      (first.slot ?? 0) - (second.slot ?? 0) || (a < b ? -1 : a > b ? 1 : 0)));
+    for (const [id, player] of ordered) {
       const pending = this.pending.get(id);
       const melee = player.meleeCooldownTicks === 0 && pending?.melee;
       const shoot = player.shootCooldownTicks === 0 && pending?.shoot;
@@ -59,57 +79,45 @@ export class Combat {
         player.meleeCooldownTicks = ATTACK.melee.cooldownTicks;
         events.push({ type: "attack", kind: "melee", attackerId: id, origin, aim: melee.aim });
         this.collectMeleeHits(hits, id, origin, melee.aim, players);
+        const config = this.defenseConfig;
+        if (config.enabled && config.windowTicks > 0 && config.interactionsPerSwing > 0) {
+          this.defenses.set(id, { aim: melee.aim, ticks: config.windowTicks, interactions: config.interactionsPerSwing });
+        }
       } else if (shoot && shoot.receivedAt > inputExpiresAt) {
         player.shootCooldownTicks = ATTACK.shoot.cooldownTicks;
         events.push({ type: "attack", kind: "shoot", attackerId: id, origin, aim: shoot.aim });
-        const state = { ...origin, ownerId: id };
+        const state = { ...origin, ownerId: id, aimX: shoot.aim.x, aimY: shoot.aim.y, reflections: 0 };
         this.projectiles.set(String(++this.nextProjectileId),
-          { state, aim: shoot.aim, remaining: ATTACK.shoot.range });
+          { state, speed: ATTACK.shoot.speed, damage: ATTACK.shoot.damage, remaining: ATTACK.shoot.range });
       }
       if (player.meleeCooldownTicks > 0) player.meleeCooldownTicks--;
       if (player.shootCooldownTicks > 0) player.shootCooldownTicks--;
     }
     this.pending.clear();
 
-    for (const [id, projectile] of this.projectiles) {
-      const { state, aim } = projectile;
-      const distance = Math.min(projectileStep, projectile.remaining);
-      const delta = { x: aim.x * distance, y: aim.y * distance };
-      const contact = traceProjectile(state, delta, state.ownerId, players);
-      if (contact?.targetId !== undefined) {
-        hits.push({ kind: "shoot", attackerId: state.ownerId, targetId: contact.targetId,
-          position: contact.position, direction: aim, time: contact.time * distance / projectileStep,
-          baseDamage: ATTACK.shoot.damage });
-      }
-      projectile.remaining -= distance;
-      if (contact || projectile.remaining <= 0) {
-        this.removeProjectile(id);
-      } else {
-        state.x += delta.x;
-        state.y += delta.y;
-        this.projectileStates.set(id, state);
-      }
+    const meleeEvents = hits.map(hit => ({ hit, event: hitEvent(hit) }));
+    events.push(...meleeEvents.map(({ event }) => event));
+    this.stepProjectiles(ordered, hits, events);
+    for (const [id, defense] of this.defenses) {
+      defense.ticks--;
+      if (defense.ticks === 0 || defense.interactions === 0) this.defenses.delete(id);
     }
 
     // Resolve all contacts before applying pushes so simultaneous attacks use
     // the same post-movement positions. Phase 2.3 can consume the ordered hits.
     hits.sort((a, b) => a.time - b.time);
-    for (const hit of hits) {
-      const event: CombatEvent = { type: "hit", kind: hit.kind, attackerId: hit.attackerId,
-        targetId: hit.targetId, position: hit.position };
-      if (hit.kind === "melee") {
-        const target = players.get(hit.targetId)!;
-        const from = { x: target.x, y: target.y };
-        movePlayer(target, hit.direction.x, hit.direction.y, 1, ATTACK.melee.knockback);
-        event.knockback = { from, to: { x: target.x, y: target.y } };
-      }
-      events.push(event);
+    for (const { hit, event } of meleeEvents) {
+      const target = players.get(hit.targetId)!;
+      const from = { x: target.x, y: target.y };
+      movePlayer(target, hit.direction.x, hit.direction.y, 1, ATTACK.melee.knockback);
+      event.knockback = { from, to: { x: target.x, y: target.y } };
     }
     return { hits, events };
   }
 
   removePlayer(ownerId: string) {
     this.pending.delete(ownerId);
+    this.defenses.delete(ownerId);
     for (const [id, projectile] of this.projectiles) {
       if (projectile.state.ownerId === ownerId) this.removeProjectile(id);
     }
@@ -117,8 +125,109 @@ export class Combat {
 
   clear() {
     this.pending.clear();
+    this.defenses.clear();
     this.projectiles.clear();
     this.projectileStates.clear();
+  }
+
+  activeDefense(id: string): Readonly<Defense> | undefined {
+    return this.defenses.get(id);
+  }
+
+  private stepProjectiles(players: ReadonlyMap<string, CombatPlayer>, hits: Hit[], events: CombatEvent[]) {
+    const flights = new Map([...this.projectiles].map(([id, projectile]) => [id, { id, projectile, time: 0 }]));
+    while (flights.size) {
+      let next: { flight: Flight; contact: Contact } | undefined;
+      for (const flight of flights.values()) {
+        const contact = this.nextContact(flight, players);
+        // Without a contact this step, other flights consuming defense charges
+        // cannot change this trajectory.
+        if (!contact.endsFlight && !contact.defender) {
+          this.advance(flight, contact);
+          flights.delete(flight.id);
+          this.projectileStates.set(flight.id, flight.projectile.state);
+          continue;
+        }
+        // Flights are traversed in numeric projectile creation order.
+        if (!next || contact.time < next.contact.time - sameTime) next = { flight, contact };
+      }
+      if (!next) break;
+      const { flight, contact } = next;
+      const { id, projectile } = flight;
+      const { state } = projectile;
+      this.advance(flight, contact);
+      if (contact.defender) {
+        const event = this.defend(id, projectile, contact.defender, contact.position);
+        events.push(event);
+        if (event.type === "reflect") {
+          if (flight.time < 1 && projectile.remaining > 0) continue;
+          if (projectile.remaining > 0) {
+            flights.delete(id);
+            this.projectileStates.set(id, state);
+            continue;
+          }
+        }
+      } else if (contact.targetId !== undefined) {
+        const hit: Hit = { kind: "shoot", attackerId: state.ownerId, targetId: contact.targetId,
+          position: contact.position, direction: { x: state.aimX, y: state.aimY },
+          time: contact.time, baseDamage: projectile.damage };
+        hits.push(hit);
+        events.push(hitEvent(hit));
+      }
+      flights.delete(id);
+      this.removeProjectile(id);
+    }
+  }
+
+  private advance(flight: Flight, contact: Contact) {
+    flight.time = contact.time;
+    flight.projectile.remaining = Math.max(0, flight.projectile.remaining - contact.distance);
+    flight.projectile.state.x = contact.position.x;
+    flight.projectile.state.y = contact.position.y;
+  }
+
+  private nextContact(flight: Flight, players: ReadonlyMap<string, CombatPlayer>): Contact {
+    const { state, speed, remaining } = flight.projectile;
+    const perStep = speed / SIMULATION_HZ;
+    const distance = Math.min((1 - flight.time) * perStep, remaining);
+    const duration = distance / perStep;
+    const delta = { x: state.aimX * distance, y: state.aimY * distance };
+    const physical = traceProjectile(state, delta, state.ownerId, players);
+    const config = this.defenseConfig;
+    let first = physical?.time ?? 1;
+    let defender: Contact["defender"];
+    for (const [id, center] of players) {
+      const defense = this.defenses.get(id);
+      if (id === state.ownerId || !defense?.interactions
+        || (!config.blockAtLimit && state.reflections >= config.maxReflections)) continue;
+      const time = defenseContact(state, delta, center, defense.aim, config.radius, config.halfAngle, first);
+      if (!Number.isFinite(time) || (defense.ticks === 1 && flight.time + duration * time >= 1)) continue;
+      // Wall/boundary wins a tie, then defense, then player body.
+      if (defender && time >= first - sameTime) continue;
+      if (physical && physical.targetId === undefined && time >= physical.time - sameTime) continue;
+      first = time;
+      defender = { id, defense };
+    }
+    return { time: Math.min(1, flight.time + duration * first), distance: distance * first,
+      position: { x: state.x + delta.x * first, y: state.y + delta.y * first },
+      targetId: physical?.targetId, defender, endsFlight: physical !== undefined || distance >= remaining };
+  }
+
+  private defend(id: string, projectile: Projectile, contact: NonNullable<Contact["defender"]>, position: Position) {
+    const { state } = projectile;
+    const previousOwnerId = state.ownerId;
+    const { aim } = contact.defense;
+    contact.defense.interactions--;
+    const type = state.reflections < this.defenseConfig.maxReflections ? "reflect" : "block";
+    if (type === "reflect") {
+      state.ownerId = contact.id;
+      state.aimX = aim.x;
+      state.aimY = aim.y;
+      state.reflections++;
+      projectile.damage *= this.defenseConfig.damageMultiplier;
+      projectile.speed *= this.defenseConfig.speedMultiplier;
+    }
+    return { type, defenderId: contact.id, projectileId: id, previousOwnerId, position, aim } as const;
   }
 
   private removeProjectile(id: string) {
@@ -132,8 +241,7 @@ export class Combat {
       if (targetId === attackerId) continue;
       const delta = { x: target.x - origin.x, y: target.y - origin.y };
       const distance = Math.hypot(delta.x, delta.y);
-      const forward = delta.x * aim.x + delta.y * aim.y;
-      if (distance > ATTACK.melee.range || forward < distance * meleeCos - 1e-9) continue;
+      if (!inSector(delta, distance, aim, ATTACK.melee.range, meleeCos)) continue;
       if (wallBetween(origin, delta) <= 1) continue;
       hits.push({ kind: "melee", attackerId, targetId, position: { x: target.x, y: target.y },
         direction: distance ? unitDirection(delta.x, delta.y) : aim, time: 0, baseDamage: ATTACK.melee.damage });

@@ -1,5 +1,5 @@
 import type { Position } from "./arena.js";
-import type { CombatCooldowns, ProjectileState } from "./combat.js";
+import type { CombatCooldowns, MeleeDefenseState, ProjectileState } from "./combat.js";
 
 export const LOBBY_ROOM = "lobby";
 export const LOBBY_JOIN_PATH = "/rooms/join";
@@ -16,7 +16,7 @@ export const RoomError = {
   locked: 423,
 } as const;
 
-export interface LobbyMember extends Position, CombatCooldowns {
+export interface LobbyMember extends Position, CombatCooldowns, MeleeDefenseState {
   nickname: string;
   connected: boolean;
   ready: boolean;

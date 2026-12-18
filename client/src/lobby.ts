@@ -1,6 +1,6 @@
 import { Client, CloseCode, MatchMakeError, ServerError, type Room, type SeatReservation } from "@colyseus/sdk";
 import {
-  ATTACK, COMBAT_EVENTS, LOBBY_JOIN_PATH, LOBBY_ROOM, MAX_PLAYERS, MOVE_INPUT, MOVE_INPUT_ERROR,
+  COMBAT_EVENTS, LOBBY_JOIN_PATH, LOBBY_ROOM, MAX_PLAYERS, MOVE_INPUT, MOVE_INPUT_ERROR,
   SIMULATION_HZ, RoomError,
   normalizeNickname, normalizeRoomCode,
   type CombatEventBatch, type LobbyState,
@@ -145,15 +145,16 @@ async function connect(action: "create" | "join") {
       if (room !== joined || batch.matchId !== joined.state?.matchId || batch.eventId <= lastEventId) return;
       lastEventId = batch.eventId;
       arena.showCombat(batch.events);
-      const hits = batch.events.flatMap((event) => {
-        if (event.type !== "hit") return [];
-        const members = joined.state.members;
-        const attacker = members.get(event.attackerId)?.nickname ?? "玩家";
-        const target = members.get(event.targetId)?.nickname ?? "玩家";
+      const name = (id: string) => joined.state.members.get(id)?.nickname ?? "玩家";
+      const feedback = batch.events.flatMap((event) => {
+        if (event.type === "attack") return [];
+        if (event.type !== "hit") {
+          return [`${name(event.defenderId)} ${event.type === "reflect" ? "弹反" : "格挡"}了 ${name(event.previousOwnerId)} 的子弹`];
+        }
         const weapon = event.kind === "melee" ? "近战" : "远程";
-        return [`${attacker} ${weapon}命中 ${target} · 预期伤害 ${ATTACK[event.kind].damage}`];
+        return [`${name(event.attackerId)} ${weapon}命中 ${name(event.targetId)} · 预期伤害 ${event.damage}`];
       });
-      if (hits.length) combatFeedback.textContent = hits.join(" / ");
+      if (feedback.length) combatFeedback.textContent = feedback.join(" / ");
     });
     let previousRoster = "";
     const syncState = (state: LobbyState) => {

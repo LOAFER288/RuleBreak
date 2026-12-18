@@ -99,6 +99,39 @@ test("FIGHT-012 validates attack packets, rejects stale input and isolates room 
   expect(guest.state.hostId).toBe(guest.sessionId);
 });
 
+test("PARRY-020 defense state is authoritative, room-scoped and removed on disconnect", async () => {
+  const host = await create();
+  const guest = await join(host.roomId);
+  const other = await create("Other room");
+  const local: CombatEventBatch[] = [];
+  const remote: CombatEventBatch[] = [];
+  guest.onMessage<CombatEventBatch>(COMBAT_EVENTS, batch => local.push(batch));
+  other.onMessage<CombatEventBatch>(COMBAT_EVENTS, batch => remote.push(batch));
+  const errors: string[] = [];
+  host.onMessage(MOVE_INPUT_ERROR, reason => errors.push(reason));
+  const input = { matchId: "", seq: 1, moveX: 0, moveY: 0, aimX: -1, aimY: 0,
+    dash: false, shoot: false, melee: true };
+  for (const forged of [
+    { ownerId: guest.sessionId }, { targetId: guest.sessionId }, { defenseTicks: 99 },
+    { reflections: 2 }, { speedMultiplier: 5 }, { damageMultiplier: 2 },
+  ]) host.send(MOVE_INPUT, { ...input, ...forged });
+  await expect.poll(() => errors.length).toBe(6);
+  expect(local).toEqual([]);
+  expect(guest.state.members.get(host.sessionId)?.defenseTicks).toBe(0);
+  host.send(MOVE_INPUT, input);
+  await expect.poll(() => guest.state.members.get(host.sessionId)?.defenseTicks, { interval: 10 }).toBeGreaterThan(0);
+  expect(guest.state.members.get(host.sessionId)).toMatchObject({ defenseAimX: -1, defenseAimY: 0 });
+  expect(local[0].events).toMatchObject([{ type: "attack", kind: "melee", attackerId: host.sessionId }]);
+  expect(remote).toEqual([]);
+  expect(other.state.members.get(other.sessionId)?.defenseTicks).toBe(0);
+  await host.leave(false);
+  await expect.poll(() => guest.state.members.has(host.sessionId)).toBe(false);
+  expect(guest.state.hostId).toBe(guest.sessionId);
+  const roomId = guest.roomId;
+  await guest.leave();
+  await expect.poll(async () => (await matchMaker.query({ roomId })).length, { timeout: 3000 }).toBe(0);
+});
+
 test("ROOM-001 creates distinct codes and assigns the creator as host", async () => {
   const [first, second] = await Promise.all([create(), create("Another host")]);
   expect(normalizeRoomCode(first.roomId)).toBe(first.roomId);
