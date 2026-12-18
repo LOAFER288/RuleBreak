@@ -1,5 +1,8 @@
 import Phaser from "phaser";
-import { ARENA_HEIGHT, ARENA_WIDTH, PLAYER_RADIUS, WALLS, type LobbyMember } from "@rulebreak/shared";
+import {
+  ARENA_HEIGHT, ARENA_WIDTH, ATTACK, PLAYER_RADIUS, WALLS,
+  type CombatEvent, type LobbyMember, type ProjectileState,
+} from "@rulebreak/shared";
 
 const playerColors = [0x66e1d3, 0xffab66, 0xaf9aff, 0xf477a8, 0x80c87c, 0x62aaff, 0xffd760, 0xdbc1af];
 
@@ -12,6 +15,9 @@ class ArenaScene extends Phaser.Scene {
   private members?: ReadonlyMap<string, LobbyMember>;
   private sessionId?: string;
   private ready = false;
+  private combatGraphics?: Phaser.GameObjects.Graphics;
+  private projectiles?: ReadonlyMap<string, ProjectileState>;
+  private effects: { event: CombatEvent; expiresAt: number }[] = [];
 
   create() {
     const field = this.add.graphics();
@@ -24,6 +30,8 @@ class ArenaScene extends Phaser.Scene {
       field.fillStyle(0x486173).fillRect(wall.x, wall.y, wall.width, wall.height);
       field.lineStyle(2, 0x8aa5b1).strokeRect(wall.x, wall.y, wall.width, wall.height);
     }
+    this.combatGraphics = this.add.graphics();
+    this.combatGraphics.setDepth(5);
     this.ready = true;
     this.renderPlayers();
     document.querySelector("#status")!.textContent = "竞技场已加载";
@@ -33,6 +41,64 @@ class ArenaScene extends Phaser.Scene {
     this.members = members;
     this.sessionId = sessionId;
     if (this.ready) this.renderPlayers();
+  }
+
+  syncProjectiles(projectiles?: ReadonlyMap<string, ProjectileState>) {
+    this.projectiles = projectiles;
+    if (!projectiles) {
+      this.effects = [];
+      this.combatGraphics?.clear();
+    }
+  }
+
+  showCombat(events: CombatEvent[]) {
+    const now = performance.now();
+    for (const event of events) {
+      const duration = event.type === "hit" ? 230 : event.kind === "melee" ? 190 : 140;
+      this.effects.push({ event, expiresAt: now + duration });
+    }
+  }
+
+  update() {
+    const graphics = this.combatGraphics;
+    if (!graphics) return;
+    graphics.clear();
+    for (const projectile of this.projectiles?.values() ?? []) {
+      graphics.fillStyle(0xfbe29c).fillCircle(projectile.x, projectile.y, 3);
+    }
+    const now = performance.now();
+    this.effects = this.effects.filter(effect => effect.expiresAt > now);
+    for (const { event, expiresAt } of this.effects) {
+      const opacity = Math.min(1, (expiresAt - now) / 120);
+      if (event.type === "attack") {
+        const { origin, aim } = event;
+        if (event.kind === "shoot") {
+          graphics.lineStyle(4, 0xffbc62, opacity);
+          graphics.lineBetween(origin.x + aim.x * 12, origin.y + aim.y * 12,
+            origin.x + aim.x * 25, origin.y + aim.y * 25);
+        } else {
+          const angle = Math.atan2(aim.y, aim.x);
+          const { range, halfAngle } = ATTACK.melee;
+          graphics.fillStyle(0xa8eefb, 0.22 * opacity);
+          graphics.lineStyle(2, 0xa8eefb, opacity);
+          graphics.beginPath();
+          graphics.moveTo(origin.x, origin.y);
+          graphics.arc(origin.x, origin.y, range, angle - halfAngle, angle + halfAngle);
+          graphics.closePath();
+          graphics.fillPath();
+          graphics.strokePath();
+        }
+      } else {
+        const target = this.members?.get(event.targetId);
+        if (target) graphics.fillStyle(0xffffff, 0.65 * opacity).fillCircle(target.x, target.y, PLAYER_RADIUS);
+        const { position, knockback } = event;
+        graphics.lineStyle(2, 0xff9e83, opacity);
+        graphics.strokeCircle(position.x, position.y, 6 + 9 * (1 - opacity));
+        if (knockback) {
+          graphics.lineBetween(knockback.from.x, knockback.from.y, knockback.to.x, knockback.to.y);
+        }
+      }
+    }
   }
 
   private renderPlayers() {

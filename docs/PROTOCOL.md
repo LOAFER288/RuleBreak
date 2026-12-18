@@ -25,7 +25,7 @@
 | 请求 | 字段 | 验证与结果 |
 |---|---|---|
 | create / join | nickname，加入另带 roomCode | 昵称最多 16 字符，安全显示。验证房间码、容量及阶段，成功绑定 playerId 并下发当前状态 |
-| input | matchId、seq、moveX、moveY、aimX、aimY、dash（Phase 2.1），后续加 melee、shoot | seq 为会话内本局递增整数。移动轴各取 -1、0、1，斜向归一化。瞄准为有限非零方向向量（服务端归一化），动作按键为布尔意图，冷却与合法性由服务端判定 |
+| input | matchId、seq、moveX、moveY、aimX、aimY、dash、melee、shoot | seq 为会话内本局递增整数。移动轴各取 -1、0、1，斜向归一化。瞄准为有限非零方向向量（服务端归一化），动作按键为布尔意图，冷却与合法性由服务端判定 |
 | ready / start | ready 带布尔值，start 无参数 | 仅本人改准备，房主按状态表请求开赛 |
 | vote | matchId、voteId、ruleId | 当前参赛者在线且未截止，候选合法。每人一票，可覆盖，死亡等待也可投票 |
 | rematch | matchId | 仅 Results 的房主可请求回房 |
@@ -34,6 +34,8 @@
 Phase 1 只接入 create、join、移动 input、退出与断线清理。校验消息形状、范围、频率、身份和阶段。无效、重复或过期输入不得改变状态。按键释放或窗口失焦发送零移动，断线立即清空输入。失败向本人返回可识别原因，如无效房间、已满、已锁定、无权限或会话失效，不回传敏感信息。
 
 **Phase 2.1**：继续在 Lobby、空 matchId 验证移动与冲刺。input 必须包含上述 7 个字段，不接受附加坐标或冷却值。dash 是空格按住意图，仅 false→true 的边沿请求启动；在冷却中的请求不排队。服务端记住当前模拟步前的首次合法边沿，避免短按因后续 release 被覆盖。按 50 Hz 模拟步计算冲刺 8 步、冷却 150 步（从启动计时），权威状态以 aimX/aimY、dashTicks、dashCooldownTicks 同步；客户端仅显示，20 Hz 同步可能跳过中间步。方向在开始时锁定，移动向量非零时优先，否则瞄准。玩家、输入和冲刺状态在离房时一起清理。
+
+**Phase 2.2**：Lobby 灰盒联机继续使用空 matchId。新客户端同时发送布尔字段 `shoot` 和 `melee`。旧 7 字段移动输入仍可用，缺少两项时视为无攻击意图。只带其中一项、类型错误或附加坐标、目标、伤害等字段的包整体拒绝。攻击仅在 false→true 边沿尝试，保留模拟步前每种武器首个符合条件的边沿及其方向，250 ms 后失效。同一模拟步双武器均可执行时近战优先，冷却内按下不排队。两种独立冷却分别为 25、40 个模拟步。
 
 ## 3. 服务端输出
 
@@ -48,6 +50,17 @@ Phase 1 只接入 create、join、移动 input、退出与断线清理。校验�
 | 积分与结果 | 每人击杀、死亡、助攻、目标分、总分，结束原因、最终排名及共同胜者列表。分值以整数半分传输 |
 
 瞬时事件含 matchId、eventId、发生时间、类型及相关实体 ID。攻击、命中、击退、死亡、预警、投票结束、节点奖励和结算提示独立发送。死亡带击杀者或环境死因，预警带生效时间。客户端按局和事件 ID 去重，重连从状态恢复 HUD，不重播旧特效或根据特效加分。短期凭据、伤害明细和种子不进入公开状态。
+
+**Phase 2.2**：20 Hz 权威状态同步 `members` 的 `shootCooldownTicks`、`meleeCooldownTicks` 以及 `projectiles`（房间内唯一 ID → `ownerId, x, y`）。弹道被挡、命中、到达最大射程或射手离房时从状态删除。极短弹道可在两次状态同步之间完成，仍通过事件播放射击和命中效果。
+
+`combat-events` 按发生的模拟步批量广播。批包含 `matchId, eventId, timeMs, events`，`eventId` 为房间内递增模拟步号，`timeMs` 为房间模拟时间。批内索引区分同一步的事件。客户端在同一连接内只处理较新的批，离房时清理表现。
+
+| 事件 | 字段 |
+|---|---|
+| `attack` | `kind`（`shoot` 或 `melee`）、`attackerId`、`origin`、`aim` |
+| `hit` | `kind`、`attackerId`、`targetId`、`position`，近战附 `knockback.from` 与 `knockback.to`，表示权威推移起止位置 |
+
+客户端以公开试验参数显示预期伤害，服务端命中记录供 Phase 2.3 接入扣血。
 
 ## 4. 恢复与同步演进
 

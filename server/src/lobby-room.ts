@@ -3,10 +3,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import { Room, ServerError, type Client } from "@colyseus/core";
 import { schema, t } from "@colyseus/schema";
 import {
-  MAX_PLAYERS, MOVE_INPUT, MOVE_INPUT_ERROR, ROOM_CODE_ALPHABET, ROOM_CODE_LENGTH,
+  COMBAT_EVENTS, MAX_PLAYERS, MOVE_INPUT, MOVE_INPUT_ERROR, ROOM_CODE_ALPHABET, ROOM_CODE_LENGTH,
   SIMULATION_HZ, SPAWN_POINTS, STATE_SYNC_HZ, RoomError, isMoveInput, normalizeNickname,
-  type LobbyState, type MoveInput, type Position, unitDirection,
+  type CombatEventBatch, type LobbyState, type MoveInput, type Position, unitDirection,
 } from "@rulebreak/shared";
+import { Combat } from "./combat.ts";
 import { startDash, stepPlayer } from "./movement.ts";
 
 const Member = schema({
@@ -22,7 +23,11 @@ const Member = schema({
   aimY: t.float32().default(0),
   dashTicks: t.uint8().default(0),
   dashCooldownTicks: t.uint16().default(0),
+  shootCooldownTicks: t.uint8().default(0),
+  meleeCooldownTicks: t.uint8().default(0),
 });
+
+const Projectile = schema({ x: t.float32(), y: t.float32(), ownerId: t.string() });
 
 const State = schema({
   roomCode: t.string(),
@@ -30,6 +35,7 @@ const State = schema({
   phase: t.string<"Lobby">().default("Lobby"),
   matchId: t.string().default(""),
   members: t.map(Member),
+  projectiles: t.map(Projectile),
 });
 
 const activeCodes = new Set<string>();
@@ -60,6 +66,20 @@ export class LobbyRoom extends Room<{ state: InstanceType<typeof State> }> {
 
   private readonly pendingDash = new Map<string, MoveInput>();
   private readonly dashDirections = new Map<string, Position>();
+  private tick = 0;
+  private readonly combat = new Combat({
+    set: (id, state) => {
+      const existing = this.state.projectiles.get(id);
+      if (existing) {
+        existing.x = state.x;
+        existing.y = state.y;
+      } else {
+        this.state.projectiles.set(id, new Projectile(state));
+      }
+    },
+    delete: (id) => this.state.projectiles.delete(id),
+    clear: () => this.state.projectiles.clear(),
+  });
 
   static override async onAuth(_token: string, options: { nickname?: unknown } | null) {
     return { nickname: requireNickname(options?.nickname) };
@@ -72,7 +92,7 @@ export class LobbyRoom extends Room<{ state: InstanceType<typeof State> }> {
     await this.setPrivate();
     this.patchRate = 1000 / STATE_SYNC_HZ;
     this.onMessage(MOVE_INPUT, (client, payload: unknown) => this.receiveInput(client, payload));
-    this.setFixedTimestep(() => this.stepMovement(), SIMULATION_HZ);
+    this.setFixedTimestep(() => this.stepSimulation(), SIMULATION_HZ);
   }
 
   onJoin(client: Client, options: { nickname?: unknown }) {
@@ -91,6 +111,7 @@ export class LobbyRoom extends Room<{ state: InstanceType<typeof State> }> {
     this.latestInput.delete(id);
     this.pendingDash.delete(id);
     this.dashDirections.delete(id);
+    this.combat.removePlayer(id);
     if (!this.state.members.delete(id)) return;
     if (this.state.hostId === id) {
       this.state.hostId = this.state.members.keys().next().value ?? "";
@@ -103,6 +124,7 @@ export class LobbyRoom extends Room<{ state: InstanceType<typeof State> }> {
     this.latestInput.clear();
     this.pendingDash.clear();
     this.dashDirections.clear();
+    this.combat.clear();
     activeCodes.delete(this.roomId);
   }
 
@@ -122,10 +144,12 @@ export class LobbyRoom extends Room<{ state: InstanceType<typeof State> }> {
     if (payload.dash && !previous?.dash && !member.dashCooldownTicks && !this.pendingDash.has(id)) {
       this.pendingDash.set(id, payload);
     }
-    this.latestInput.set(id, { ...payload, receivedAt: performance.now() });
+    const receivedAt = performance.now();
+    this.combat.receive(id, member, payload, previous, receivedAt);
+    this.latestInput.set(id, { ...payload, receivedAt });
   }
 
-  private stepMovement() {
+  private stepSimulation() {
     const now = performance.now();
     for (const [id, member] of this.state.members) {
       const input = this.latestInput.get(id);
@@ -147,5 +171,10 @@ export class LobbyRoom extends Room<{ state: InstanceType<typeof State> }> {
       stepPlayer(member, this.dashDirections.get(id));
       if (!member.dashTicks) this.dashDirections.delete(id);
     }
+    const { events } = this.combat.step(this.state.members, now - inputTimeoutMs);
+    this.tick++;
+    if (events.length) this.broadcast(COMBAT_EVENTS, {
+      matchId: this.state.matchId, eventId: this.tick, timeMs: this.tick * 1000 / SIMULATION_HZ, events,
+    } satisfies CombatEventBatch);
   }
 }

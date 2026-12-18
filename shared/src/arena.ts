@@ -41,6 +41,8 @@ export interface MoveInput {
   aimX: number;
   aimY: number;
   dash: boolean;
+  shoot?: boolean;
+  melee?: boolean;
 }
 
 function isAxis(value: unknown): value is Axis {
@@ -58,7 +60,11 @@ export function unitDirection(x: number, y: number): Position {
 export function isMoveInput(value: unknown): value is MoveInput {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const input = value as Partial<MoveInput>;
-  return Object.keys(input).length === 7
+  const keys = Object.keys(input).length;
+  const attacksValid = keys === 7
+    ? !Object.hasOwn(input, "shoot") && !Object.hasOwn(input, "melee")
+    : keys === 9 && typeof input.shoot === "boolean" && typeof input.melee === "boolean";
+  return attacksValid
     && typeof input.matchId === "string"
     && typeof input.seq === "number" && Number.isSafeInteger(input.seq) && input.seq > 0
     && isAxis(input.moveX) && isAxis(input.moveY)

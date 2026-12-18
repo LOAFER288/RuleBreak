@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { INPUT_HZ, type LobbyState } from "@rulebreak/shared";
+import { COMBAT_EVENTS, INPUT_HZ, type CombatEventBatch, type LobbyState } from "@rulebreak/shared";
 
-const { create, syncPlayers } = vi.hoisted(() => ({ create: vi.fn(), syncPlayers: vi.fn() }));
+const { create, syncPlayers, showCombat } = vi.hoisted(() => ({
+  create: vi.fn(), syncPlayers: vi.fn(), showCombat: vi.fn(),
+}));
 vi.mock("@colyseus/sdk", async (importOriginal) => ({
   ...await importOriginal<typeof import("@colyseus/sdk")>(),
   Client: class { create = create; },
 }));
-vi.mock("../src/arena", () => ({ arena: { syncPlayers } }));
+vi.mock("../src/arena", () => ({ arena: { syncPlayers, syncProjectiles: vi.fn(), showCombat } }));
 
 class ElementStub extends EventTarget {
   hidden = false;
@@ -31,8 +33,10 @@ function element(selector: string) {
 function makeRoom(initialState = true) {
   const state: LobbyState = {
     roomCode: "ABCDEF", hostId: "local", phase: "Lobby", matchId: "",
+    projectiles: new Map(),
     members: new Map([["local", {
       nickname: "Tester", connected: true, ready: false, slot: 0, x: 160, y: 160, moveX: 0, moveY: 0, aimX: 1, aimY: 0, dashTicks: 0, dashCooldownTicks: 0,
+      shootCooldownTicks: 0, meleeCooldownTicks: 0,
     }]]),
   };
   let onLeave: (code: number) => void;
@@ -139,4 +143,31 @@ test("LIFE-003 removes partially installed movement listeners when timer setup f
   pressKey();
   expect(failed.send).not.toHaveBeenCalled();
   expect(element("#lobby-form").hidden).toBe(false);
+});
+
+test("FIGHT-013 plays only fresh combat batches for the active connection", async () => {
+  const first = makeRoom();
+  const next = makeRoom();
+  create.mockResolvedValueOnce(first).mockResolvedValueOnce(next);
+  clickCreate();
+  await vi.advanceTimersByTimeAsync(0);
+  const handler = (target: typeof first) =>
+    target.onMessage.mock.calls.find(([name]) => name === COMBAT_EVENTS)?.[1];
+  const batch: CombatEventBatch = { eventId: 7, timeMs: 140, matchId: "", events: [
+    { type: "attack", kind: "shoot", attackerId: "local", origin: { x: 160, y: 160 }, aim: { x: 1, y: 0 } },
+  ] };
+  const receive = handler(first);
+  receive(batch);
+  receive(batch);
+  receive({ ...batch, eventId: 6 });
+  receive({ ...batch, eventId: 8, matchId: "old" });
+  expect(showCombat).toHaveBeenCalledExactlyOnceWith(batch.events);
+  await first.leave();
+  receive({ ...batch, eventId: 8 });
+  expect(showCombat).toHaveBeenCalledOnce();
+  clickCreate();
+  await vi.advanceTimersByTimeAsync(0);
+  handler(next)({ ...batch, eventId: 1 });
+  expect(showCombat).toHaveBeenCalledTimes(2);
+  await next.leave();
 });

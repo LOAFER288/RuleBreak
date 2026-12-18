@@ -10,6 +10,7 @@ export function bindMovement(
   const controller = new AbortController();
   const options = { signal: controller.signal };
   const held = new Set<string>();
+  const buttons = new Set<number>();
   let seq = 0;
   let moveX: MoveInput["moveX"] = 0;
   let moveY: MoveInput["moveY"] = 0;
@@ -34,7 +35,8 @@ export function bindMovement(
 
   function transmit() {
     updateAim();
-    send({ seq: ++seq, moveX, moveY, aimX: aim.x, aimY: aim.y, dash: held.has("Space") });
+    send({ seq: ++seq, moveX, moveY, aimX: aim.x, aimY: aim.y, dash: held.has("Space"),
+      shoot: buttons.has(0), melee: buttons.has(2) });
   }
 
   function updateDirection(force = false) {
@@ -47,10 +49,11 @@ export function bindMovement(
   }
 
   function release() {
-    const dashHeld = held.has("Space");
+    const actionHeld = held.has("Space") || buttons.size > 0;
     held.clear();
+    buttons.clear();
     pointer = undefined;
-    updateDirection(dashHeld);
+    updateDirection(actionHeld);
   }
 
   try {
@@ -69,6 +72,21 @@ export function bindMovement(
     }, options);
     element.addEventListener("pointermove", (event) => {
       pointer = { x: event.clientX, y: event.clientY };
+    }, options);
+    element.addEventListener("mousedown", (event) => {
+      if ((event.button !== 0 && event.button !== 2) || event.target !== element.querySelector("canvas")
+        || !ownPosition() || buttons.has(event.button)) return;
+      event.preventDefault();
+      element.focus({ preventScroll: true });
+      pointer = { x: event.clientX, y: event.clientY };
+      buttons.add(event.button);
+      transmit();
+    }, options);
+    window.addEventListener("mouseup", (event) => {
+      if (buttons.delete(event.button)) transmit();
+    }, options);
+    element.addEventListener("contextmenu", (event) => {
+      if (event.target === element.querySelector("canvas")) event.preventDefault();
     }, options);
     element.addEventListener("blur", release, options);
     window.addEventListener("blur", release, options);

@@ -34,6 +34,7 @@ test("LIFE-004 destroys a partially created marker and clears a later complete m
     const members = new Map<string, LobbyMember>([["local", {
       nickname: "Tester", connected: true, ready: false, slot: 0,
       x: 160, y: 160, moveX: 0, moveY: 0, aimX: 1, aimY: 0, dashTicks: 0, dashCooldownTicks: 0,
+      shootCooldownTicks: 0, meleeCooldownTicks: 0,
     }]]);
     expect(() => arena.syncPlayers(members, "local")).toThrow("nickname rendering failed");
     expect(body.destroy).toHaveBeenCalledOnce();

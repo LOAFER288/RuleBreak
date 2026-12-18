@@ -1,20 +1,33 @@
 import { spawn } from "node:child_process";
-import { mkdtemp } from "node:fs/promises";
+import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
+import { verifyCombat } from "./phase22-browser.mjs";
 const sleep = ms => new Promise(r=>setTimeout(r,ms));
 const chrome = process.env.CHROME_PATH || "C:/Program Files/Google/Chrome/Application/chrome.exe";
+const serverPort = Number(process.env.RULEBREAK_TEST_SERVER_PORT ?? 2567);
+const clientPort = Number(process.env.RULEBREAK_TEST_CLIENT_PORT ?? 5173);
+const clientUrl = "http://127.0.0.1:" + clientPort;
 const processes = [];
 function launch(file,args) {
   const proc=spawn(file,args,{stdio:["ignore","ignore","inherit"],windowsHide:true});
   processes.push(proc);return proc;
 }
 async function waitFor(fn, timeout=5000){const end=Date.now()+timeout;while(Date.now()<end){try{const value=await fn();if(value)return value;}catch{}await sleep(40);}throw Error("wait timeout");}
-async function browser(port) {
+async function browser() {
   const profile = await mkdtemp(join(tmpdir(),"rb21-"));
-  launch(chrome, ["--headless=new",...(process.env.RULEBREAK_CHROME_NO_SANDBOX === "1" ? ["--no-sandbox"] : []),"--disable-gpu","--no-first-run","--no-default-browser-check","--window-size=1440,1000","--remote-debugging-port="+port,"--user-data-dir="+profile,"http://127.0.0.1:5173"]);
-  const target=await waitFor(async()=> (await (await fetch("http://127.0.0.1:"+port+"/json/list")).json()).find(t=>t.type==="page"),12000);
+  const proc = launch(chrome, ["--headless=new","--disable-gpu","--no-first-run","--no-default-browser-check","--window-size=1440,1000","--remote-debugging-port=0","--user-data-dir="+profile,clientUrl]);
+  let target;
+  try {
+    target = await waitFor(async () => {
+      const [port] = (await readFile(join(profile, "DevToolsActivePort"), "utf8")).split(/\r?\n/);
+      const tabs = await (await fetch("http://127.0.0.1:" + port + "/json/list")).json();
+      return tabs.find(tab => tab.type === "page");
+    }, 25000);
+  } catch (error) {
+    throw new Error(`Browser startup timed out (${chrome}, exit code ${proc.exitCode})`, { cause: error });
+  }
   const ws = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((r,j)=>{ws.onopen=r;ws.onerror=j;});
   let id=0;const pending=new Map();const errors=[];
@@ -33,14 +46,16 @@ const key=(b,code,down)=>b.call("Input.dispatchKeyEvent",{type:down?"keyDown":"k
 async function aim(b,x,y){const p=await b.evalJS(`(()=>{let r=document.querySelector('canvas').getBoundingClientRect();return {x:r.left+r.width*${x}/960,y:r.top+r.height*${y}/640}})()`);await b.call("Input.dispatchMouseEvent",{type:"mouseMoved",...p});await sleep(80);}
 try{
  // Run against a fresh production build; stop existing development servers first.
- for(const [url,args] of [["http://127.0.0.1:2567/health",["server/dist/index.js"]],["http://127.0.0.1:5173",["node_modules/vite/bin/vite.js","preview","client","--host","127.0.0.1","--port","5173","--strictPort"]]]){
+ const serverScript = `import { createGameServer } from './server/dist/game-server.js'; await createGameServer().server.listen(${serverPort}, '127.0.0.1');`;
+ for(const [url,args] of [["http://127.0.0.1:"+serverPort+"/health",["--input-type=module","-e",serverScript]],[clientUrl,["node_modules/vite/bin/vite.js","preview","client","--host","127.0.0.1","--port",String(clientPort),"--strictPort"]]]){
    let occupied = false; try { occupied = (await fetch(url)).ok; } catch {}
    if (occupied) throw Error("Stop the existing service at " + url + " before running this test.");
    launch(process.execPath,args);
    await waitFor(async()=>(await fetch(url)).ok,10000);
  }
  console.log("HTTP services ready");
- const [a,b]=await Promise.all([browser(9321),browser(9322)]);
+ const a = await browser();
+ const b = await browser();
  await a.evalJS("document.querySelector('#nickname').value='Phase21-A';document.querySelector('#create-room').click()");
  const code=await waitFor(()=>a.evalJS("document.querySelector('#current-room-code').textContent||false"));
  await b.evalJS(`document.querySelector('#nickname').value='Phase21-B';document.querySelector('#room-code').value='${code}';document.querySelector('#join-room').click()`);
@@ -52,6 +67,9 @@ try{
    assert(walls.every(p=>p[0]===72&&p[1]===97&&p[2]===115));
  }
  console.log("same four walls and both player positions");
+ if (process.argv.includes("--combat")) {
+   await verifyCombat({ a, b, read, teal, orange, key, aim, sleep, waitFor });
+ } else {
  await a.evalJS("document.querySelector('#game').focus()");await key(a,"KeyD",true);await waitFor(async()=> (await read(a)).x>=293);await key(a,"KeyD",false);await sleep(120);
  const before=await read(a);assert(before.x>290&&before.x<335);
  await aim(a,before.x,500);
@@ -76,9 +94,22 @@ try{
  const after=await read(a);assert(after.y<slide.y-60&&Math.abs(after.x-slide.x)<5,JSON.stringify({slide,after}));
  const remote=await read(b);assert(Math.hypot(after.x-remote.x,after.y-remote.y)<2);
  console.log("cooldown rejection, diagonal slide, movement-priority dash synchronized");
+ }
  await b.evalJS("document.querySelector('#leave-room').click()");
  await waitFor(()=>a.evalJS("document.querySelector('#member-count').textContent.startsWith('1')"));
  await waitFor(async()=> (await read(a,orange)).n===0);
+ if (process.argv.includes("--combat")) {
+   await b.evalJS(`document.querySelector('#room-code').value='${code}';document.querySelector('#join-room').click()`);
+   await waitFor(()=>a.evalJS("document.querySelector('#member-count').textContent.startsWith('2')"));
+   await b.call("Page.navigate", { url: clientUrl });
+   await waitFor(()=>a.evalJS("document.querySelector('#member-count').textContent.startsWith('1')"));
+   await a.evalJS("document.querySelector('#leave-room').click()");
+   await waitFor(()=>a.evalJS("document.querySelector('#room-panel').hidden"));
+   await sleep(1250);
+   await a.evalJS(`document.querySelector('#room-code').value='${code}';document.querySelector('#join-room').click()`);
+   await waitFor(()=>a.evalJS("document.querySelector('#room-error').textContent.includes('房间不存在')"));
+   console.log("Rejoin, disconnect and empty-room expiry passed");
+ }
  assert.deepEqual([...a.errors,...b.errors],[]);
  console.log("leave cleanup and no uncaught browser exceptions");
  for(const v of [a,b])v.ws.close();

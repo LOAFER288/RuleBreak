@@ -1,8 +1,9 @@
 import { Client, CloseCode, MatchMakeError, ServerError, type Room, type SeatReservation } from "@colyseus/sdk";
 import {
-  LOBBY_JOIN_PATH, LOBBY_ROOM, MAX_PLAYERS, MOVE_INPUT, MOVE_INPUT_ERROR, SIMULATION_HZ, RoomError,
+  ATTACK, COMBAT_EVENTS, LOBBY_JOIN_PATH, LOBBY_ROOM, MAX_PLAYERS, MOVE_INPUT, MOVE_INPUT_ERROR,
+  SIMULATION_HZ, RoomError,
   normalizeNickname, normalizeRoomCode,
-  type LobbyState,
+  type CombatEventBatch, type LobbyState,
 } from "@rulebreak/shared";
 import { arena } from "./arena";
 import { bindMovement } from "./movement-input";
@@ -22,6 +23,8 @@ const roomPanel = document.querySelector<HTMLElement>("#room-panel")!;
 const roomCodeLabel = document.querySelector("#current-room-code")!;
 const memberCount = document.querySelector("#member-count")!;
 const dashStatus = document.querySelector('#dash-status')!;
+const combatCooldowns = document.querySelector("#combat-cooldowns")!;
+const combatFeedback = document.querySelector("#combat-feedback")!;
 const memberList = document.querySelector("#member-list")!;
 const game = document.querySelector<HTMLElement>("#game")!;
 
@@ -47,7 +50,14 @@ function clearRoom(stopInput?: () => void) {
   memberCount.textContent = "";
   memberList.replaceChildren();
   dashStatus.textContent = '';
+  combatCooldowns.textContent = "";
+  combatFeedback.textContent = "";
   arena.syncPlayers();
+  arena.syncProjectiles();
+}
+
+function cooldown(ticks: number) {
+  return ticks > 0 ? `冷却 ${(Math.ceil(ticks * 10 / SIMULATION_HZ) / 10).toFixed(1)} s` : "就绪";
 }
 
 async function rollbackRoom(joined: Lobby, stopInput?: () => void) {
@@ -130,14 +140,32 @@ async function connect(action: "create" | "join") {
     stopInput = bindMovement(game, (input) => {
       joined.send(MOVE_INPUT, { matchId: joined.state?.matchId ?? "", ...input });
     }, () => joined.state?.members.get(joined.sessionId));
+    let lastEventId = 0;
+    joined.onMessage<CombatEventBatch>(COMBAT_EVENTS, (batch) => {
+      if (room !== joined || batch.matchId !== joined.state?.matchId || batch.eventId <= lastEventId) return;
+      lastEventId = batch.eventId;
+      arena.showCombat(batch.events);
+      const hits = batch.events.flatMap((event) => {
+        if (event.type !== "hit") return [];
+        const members = joined.state.members;
+        const attacker = members.get(event.attackerId)?.nickname ?? "玩家";
+        const target = members.get(event.targetId)?.nickname ?? "玩家";
+        const weapon = event.kind === "melee" ? "近战" : "远程";
+        return [`${attacker} ${weapon}命中 ${target} · 预期伤害 ${ATTACK[event.kind].damage}`];
+      });
+      if (hits.length) combatFeedback.textContent = hits.join(" / ");
+    });
     let previousRoster = "";
     const syncState = (state: LobbyState) => {
       if (room !== joined) return;
       arena.syncPlayers(state.members, joined.sessionId);
+      arena.syncProjectiles(state.projectiles);
       const own = state.members.get(joined.sessionId);
       dashStatus.textContent = !own ? "" : own.dashTicks > 0 ? "冲刺中"
         : own.dashCooldownTicks > 0 ? "冲刺冷却 " + (own.dashCooldownTicks / SIMULATION_HZ).toFixed(1) + " s"
         : "冲刺就绪 · 空格";
+      combatCooldowns.textContent = own
+        ? `左键射击 ${cooldown(own.shootCooldownTicks)} · 右键近战 ${cooldown(own.meleeCooldownTicks)}` : "";
       const roster = JSON.stringify([state.hostId, Array.from(state.members.keys())]);
       if (roster === previousRoster) return;
       previousRoster = roster;
@@ -151,7 +179,7 @@ async function connect(action: "create" | "join") {
       }
     });
     joined.onMessage(MOVE_INPUT_ERROR, () => {
-      if (room === joined) showError("服务端拒绝了本次移动输入。");
+      if (room === joined) showError("服务端拒绝了本次操作输入。");
     });
     joined.onLeave((code) => {
       if (room !== joined) return;

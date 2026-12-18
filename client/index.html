@@ -24,12 +24,14 @@
       <section id="room-panel" class="room-panel" aria-labelledby="room-heading" hidden>
         <h2 id="room-heading">房间 <strong id="current-room-code"></strong></h2>
         <p id="member-count"></p><p id="dash-status"></p>
+        <p id="combat-cooldowns"></p>
+        <p id="combat-feedback" role="status"></p>
         <ul id="member-list" aria-label="成员名单"></ul>
         <button id="leave-room" type="button">离开房间</button>
       </section>
       <section id="arena-panel" aria-labelledby="arena-heading">
         <h2 id="arena-heading">竞技场</h2>
-        <p id="movement-help">加入房间后，用 WASD 移动、鼠标瞄准、空格冲刺。点击竞技场可重新获得键盘焦点。</p>
+        <p id="movement-help">在竞技场内用 WASD 移动、鼠标瞄准、空格冲刺、左键射击、右键挥砍。</p>
         <div id="game" tabindex="0" aria-label="竞技场画布" aria-describedby="movement-help"></div>
         <p id="status" role="status">正在启动 Phaser…</p>
       </section>

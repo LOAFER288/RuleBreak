@@ -1,4 +1,5 @@
 import type { Position } from "./arena.js";
+import type { CombatCooldowns, ProjectileState } from "./combat.js";
 
 export const LOBBY_ROOM = "lobby";
 export const LOBBY_JOIN_PATH = "/rooms/join";
@@ -15,7 +16,7 @@ export const RoomError = {
   locked: 423,
 } as const;
 
-export interface LobbyMember extends Position {
+export interface LobbyMember extends Position, CombatCooldowns {
   nickname: string;
   connected: boolean;
   ready: boolean;
@@ -34,6 +35,7 @@ export interface LobbyState {
   phase: "Lobby";
   matchId: string;
   members: ReadonlyMap<string, LobbyMember>;
+  projectiles: ReadonlyMap<string, ProjectileState>;
 }
 
 const roomCodePattern = new RegExp(`^[${ROOM_CODE_ALPHABET}]{${ROOM_CODE_LENGTH}}$`, "i");

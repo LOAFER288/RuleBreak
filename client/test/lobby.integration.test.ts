@@ -3,8 +3,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { matchMaker } from "@colyseus/core";
 import { afterAll, afterEach, beforeAll, expect, test } from "vitest";
 import {
-  INPUT_HZ, LOBBY_JOIN_PATH, LOBBY_ROOM, MAX_PLAYERS, MOVE_INPUT, MOVE_INPUT_ERROR, SPAWN_POINTS,
-  RoomError, normalizeRoomCode, type LobbyState, type MoveInput,
+  COMBAT_EVENTS, INPUT_HZ, LOBBY_JOIN_PATH, LOBBY_ROOM, MAX_PLAYERS, MOVE_INPUT, MOVE_INPUT_ERROR,
+  SPAWN_POINTS, RoomError, normalizeRoomCode, type CombatEventBatch, type LobbyState, type MoveInput,
 } from "@rulebreak/shared";
 import { createGameServer } from "../../server/src/game-server";
 
@@ -51,6 +51,53 @@ async function join(roomCode: unknown, nickname: unknown = "Guest") {
 function roster(room: Lobby) {
   return Array.from(room.state?.members ?? [], ([id, member]) => [id, member.nickname]);
 }
+
+test("FIGHT-012 validates attack packets, rejects stale input and isolates room combat state and events", async () => {
+  const host = await create();
+  const guest = await join(host.roomId);
+  const other = await create("Other room");
+  const observed = (room: Lobby) => {
+    const batches: CombatEventBatch[] = [];
+    room.onMessage<CombatEventBatch>(COMBAT_EVENTS, batch => batches.push(batch));
+    return batches;
+  };
+  const a = observed(host), b = observed(guest), c = observed(other);
+  const errors: string[] = [];
+  host.onMessage(MOVE_INPUT_ERROR, reason => errors.push(reason));
+  const input = { matchId: "", seq: 1, moveX: 0, moveY: 0, aimX: 1, aimY: 0,
+    dash: false, shoot: true, melee: false };
+  for (const forged of [
+    { ...input, targetId: guest.sessionId }, { ...input, damage: 999 }, { ...input, x: 799 },
+    { ...input, shoot: 1 }, { ...input, melee: undefined }, { ...input, matchId: "old-match" },
+  ]) host.send(MOVE_INPUT, forged);
+  await expect.poll(() => errors.length).toBe(6);
+  expect(a).toEqual([]);
+  expect(host.state.projectiles.size).toBe(0);
+  expect(host.state.members.get(host.sessionId)?.shootCooldownTicks).toBe(0);
+
+  host.send(MOVE_INPUT, input);
+  host.send(MOVE_INPUT, { ...input, seq: 2, shoot: false });
+  host.send(MOVE_INPUT, input);
+  await expect.poll(() => errors.at(-1)).toBe("stale_input");
+  await expect.poll(() => guest.state.projectiles.size).toBe(1);
+  const projectileX = [...guest.state.projectiles.values()][0].x;
+  await expect.poll(() => [...guest.state.projectiles.values()][0]?.x).toBeGreaterThan(projectileX);
+  await expect.poll(() => b.length).toBe(1);
+  expect(a).toEqual(b);
+  expect(a[0].events).toMatchObject([{ type: "attack", kind: "shoot", attackerId: host.sessionId }]);
+  expect(c).toEqual([]);
+  expect(other.state.projectiles.size).toBe(0);
+  await expect.poll(() => guest.state.members.get(host.sessionId)?.shootCooldownTicks).toBeGreaterThan(0);
+
+  host.send(MOVE_INPUT, { ...input, seq: 3 });
+  await expect.poll(() => guest.state.members.get(host.sessionId)?.shootCooldownTicks).toBe(0);
+  expect(a).toHaveLength(1);
+  await expect.poll(() => guest.state.projectiles.size).toBe(1);
+  await host.leave();
+  await expect.poll(() => guest.state.projectiles.size).toBe(0);
+  expect(guest.state.members.has(host.sessionId)).toBe(false);
+  expect(guest.state.hostId).toBe(guest.sessionId);
+});
 
 test("ROOM-001 creates distinct codes and assigns the creator as host", async () => {
   const [first, second] = await Promise.all([create(), create("Another host")]);
