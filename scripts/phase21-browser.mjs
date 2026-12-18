@@ -5,14 +5,15 @@ import { join } from "node:path";
 import assert from "node:assert/strict";
 import { verifyCombat } from "./phase22-browser.mjs";
 import { verifyDefense } from "./phase22-defense-browser.mjs";
+import { placementFixture, verifyLife } from "./phase23-browser.mjs";
 const sleep = ms => new Promise(r=>setTimeout(r,ms));
 const chrome = process.env.CHROME_PATH || "C:/Program Files/Google/Chrome/Application/chrome.exe";
 const serverPort = Number(process.env.RULEBREAK_TEST_SERVER_PORT ?? 2567);
 const clientPort = Number(process.env.RULEBREAK_TEST_CLIENT_PORT ?? 5173);
 const clientUrl = "http://127.0.0.1:" + clientPort;
 const processes = [];
-function launch(file,args) {
-  const proc=spawn(file,args,{stdio:["ignore","ignore","inherit"],windowsHide:true});
+function launch(file,args, ipc = false) {
+  const proc=spawn(file,args,{stdio:ipc ? ["ignore","ignore","inherit","ipc"] : ["ignore","ignore","inherit"],windowsHide:true});
   processes.push(proc);return proc;
 }
 async function waitFor(fn, timeout=5000){const end=Date.now()+timeout;while(Date.now()<end){try{const value=await fn();if(value)return value;}catch{}await sleep(40);}throw Error("wait timeout");}
@@ -47,11 +48,15 @@ const key=(b,code,down)=>b.call("Input.dispatchKeyEvent",{type:down?"keyDown":"k
 async function aim(b,x,y){const p=await b.evalJS(`(()=>{let r=document.querySelector('canvas').getBoundingClientRect();return {x:r.left+r.width*${x}/960,y:r.top+r.height*${y}/640}})()`);await b.call("Input.dispatchMouseEvent",{type:"mouseMoved",...p});await sleep(80);}
 try{
  // Run against a fresh production build; stop existing development servers first.
- const serverScript = `import { createGameServer } from './server/dist/game-server.js'; await createGameServer().server.listen(${serverPort}, '127.0.0.1');`;
+ const lifeRun = process.argv.includes("--life");
+ const serverScript = `import { createGameServer } from './server/dist/game-server.js'; await createGameServer().server.listen(${serverPort}, '127.0.0.1');`
+   + (lifeRun ? placementFixture : "");
+ let serverProcess;
  for(const [url,args] of [["http://127.0.0.1:"+serverPort+"/health",["--input-type=module","-e",serverScript]],[clientUrl,["node_modules/vite/bin/vite.js","preview","client","--host","127.0.0.1","--port",String(clientPort),"--strictPort"]]]){
    let occupied = false; try { occupied = (await fetch(url)).ok; } catch {}
    if (occupied) throw Error("Stop the existing service at " + url + " before running this test.");
-   launch(process.execPath,args);
+   const processHandle = launch(process.execPath,args, lifeRun && !serverProcess);
+   serverProcess ??= processHandle;
    await waitFor(async()=>(await fetch(url)).ok,10000);
  }
  console.log("HTTP services ready");
@@ -68,10 +73,12 @@ try{
    assert(walls.every(p=>p[0]===72&&p[1]===97&&p[2]===115));
  }
  console.log("same four walls and both player positions");
- if (process.argv.includes("--defense")) {
+ if (lifeRun) {
+   await verifyLife({ a, b, read, teal, orange, key, aim, sleep, waitFor, code, serverProcess });
+ } else if (process.argv.includes("--defense")) {
    await verifyDefense({ a, b, read, teal, orange, key, aim, sleep, waitFor, code, serverPort });
  } else if (process.argv.includes("--combat")) {
-   await verifyCombat({ a, b, read, teal, orange, key, aim, sleep, waitFor });
+   await verifyCombat({ a, b, read, teal, orange, key, aim, sleep, waitFor, code });
  } else {
  await a.evalJS("document.querySelector('#game').focus()");await key(a,"KeyD",true);await waitFor(async()=> (await read(a)).x>=293);await key(a,"KeyD",false);await sleep(120);
  const before=await read(a);assert(before.x>290&&before.x<335);
@@ -101,7 +108,7 @@ try{
  await b.evalJS("document.querySelector('#leave-room').click()");
  await waitFor(()=>a.evalJS("document.querySelector('#member-count').textContent.startsWith('1')"));
  await waitFor(async()=> (await read(a,orange)).n===0);
- if (process.argv.includes("--combat")) {
+ if (process.argv.includes("--combat") || lifeRun) {
    await b.evalJS(`document.querySelector('#room-code').value='${code}';document.querySelector('#join-room').click()`);
    await waitFor(()=>a.evalJS("document.querySelector('#member-count').textContent.startsWith('2')"));
    await b.call("Page.navigate", { url: clientUrl });

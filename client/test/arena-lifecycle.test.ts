@@ -36,6 +36,7 @@ test("LIFE-004 destroys a partially created marker and clears a later complete m
       x: 160, y: 160, moveX: 0, moveY: 0, aimX: 1, aimY: 0, dashTicks: 0, dashCooldownTicks: 0,
       shootCooldownTicks: 0, meleeCooldownTicks: 0,
       defenseTicks: 0, defenseAimX: 1, defenseAimY: 0,
+      hp: 100, maxHp: 100, alive: true, respawnAtTick: 0, protectionUntilTick: 0, kills: 0, deaths: 0, scoreHalf: 0,
     }]]);
     expect(() => arena.syncPlayers(members, "local")).toThrow("nickname rendering failed");
     expect(body.destroy).toHaveBeenCalledOnce();

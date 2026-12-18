@@ -96,6 +96,10 @@ class ArenaScene extends Phaser.Scene {
         if (knockback) {
           graphics.lineBetween(knockback.from.x, knockback.from.y, knockback.to.x, knockback.to.y);
         }
+      } else if (event.type === "respawn" || event.type === "death") {
+        const { x, y } = event.position;
+        graphics.lineStyle(3, event.type === "respawn" ? 0x91c8ff : 0xff826f, opacity);
+        graphics.strokeCircle(x, y, 14 + 13 * (1 - opacity));
       } else {
         const { x, y } = event.position;
         if (event.type === "reflect") {
@@ -111,6 +115,10 @@ class ArenaScene extends Phaser.Scene {
       }
     }
     for (const member of this.members?.values() ?? []) {
+      if (member.alive && member.protectionUntilTick) {
+        graphics.lineStyle(2, 0x91c8ff);
+        graphics.strokeCircle(member.x, member.y, PLAYER_RADIUS + 5);
+      }
       if (member.defenseTicks <= 0) continue;
       const angle = Math.atan2(member.defenseAimY, member.defenseAimX) - MELEE_DEFENSE.halfAngle;
       const span = MELEE_DEFENSE.halfAngle * 2 / 5;
@@ -138,7 +146,7 @@ class ArenaScene extends Phaser.Scene {
 
   private renderPlayers() {
     for (const [id, marker] of this.markers) {
-      if (this.members?.has(id)) continue;
+      if (this.members?.get(id)?.alive) continue;
       marker.body.destroy();
       marker.label.destroy();
       marker.facing.destroy();
@@ -147,6 +155,7 @@ class ArenaScene extends Phaser.Scene {
 
     if (!this.members) return;
     for (const [id, member] of this.members) {
+      if (!member.alive) continue;
       let marker = this.markers.get(id);
       if (!marker) {
         const own = id === this.sessionId;

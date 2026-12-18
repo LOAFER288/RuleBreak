@@ -3,12 +3,13 @@ import { setTimeout as delay } from "node:timers/promises";
 import { Room, ServerError, type Client } from "@colyseus/core";
 import { schema, t } from "@colyseus/schema";
 import {
-  COMBAT_EVENTS, MAX_PLAYERS, MOVE_INPUT, MOVE_INPUT_ERROR, ROOM_CODE_ALPHABET, ROOM_CODE_LENGTH,
-  SIMULATION_HZ, SPAWN_POINTS, STATE_SYNC_HZ, RoomError, isMoveInput, normalizeNickname,
-  type CombatEventBatch, type LobbyState, type MoveInput, type Position, unitDirection,
+  COMBAT_EVENTS, MAX_HP, MAX_PLAYERS, MOVE_INPUT, MOVE_INPUT_ERROR, ROOM_CODE_ALPHABET, ROOM_CODE_LENGTH,
+  SIMULATION_HZ, SPAWN_POINTS, SPAWN_PROTECTION_TICKS, STATE_SYNC_HZ, RoomError, isMoveInput, normalizeNickname,
+  type CombatEvent, type CombatEventBatch, type LobbyState, type MoveInput, type Position, unitDirection,
 } from "@rulebreak/shared";
 import { Combat } from "./combat.ts";
 import { startDash, stepPlayer } from "./movement.ts";
+import { LifeFrame, respawn } from "./life.ts";
 
 const Member = schema({
   nickname: t.string(),
@@ -28,6 +29,14 @@ const Member = schema({
   defenseTicks: t.uint16().default(0),
   defenseAimX: t.float32().default(1),
   defenseAimY: t.float32().default(0),
+  hp: t.float32().default(MAX_HP),
+  maxHp: t.float32().default(MAX_HP),
+  alive: t.boolean().default(true),
+  respawnAtTick: t.uint32().default(0),
+  protectionUntilTick: t.uint32().default(0),
+  kills: t.uint32().default(0),
+  deaths: t.uint32().default(0),
+  scoreHalf: t.uint32().default(0),
 });
 
 const Projectile = schema({
@@ -40,6 +49,7 @@ const State = schema({
   hostId: t.string().default(""),
   phase: t.string<"Lobby">().default("Lobby"),
   matchId: t.string().default(""),
+  tick: t.uint32().default(0),
   members: t.map(Member),
   projectiles: t.map(Projectile),
 });
@@ -72,7 +82,6 @@ export class LobbyRoom extends Room<{ state: InstanceType<typeof State> }> {
 
   private readonly pendingDash = new Map<string, MoveInput>();
   private readonly dashDirections = new Map<string, Position>();
-  private tick = 0;
   private readonly combat = new Combat({
     set: (id, state) => {
       const existing = this.state.projectiles.get(id);
@@ -112,7 +121,8 @@ export class LobbyRoom extends Room<{ state: InstanceType<typeof State> }> {
     const slot = SPAWN_POINTS.findIndex((_, index) => !occupiedSlots.has(index));
     if (slot === -1) throw new ServerError(RoomError.full, "Room is full");
     const { x, y } = SPAWN_POINTS[slot];
-    this.state.members.set(id, new Member({ nickname, slot, x, y }));
+    this.state.members.set(id, new Member({ nickname, slot, x, y,
+      protectionUntilTick: this.state.tick + 1 + SPAWN_PROTECTION_TICKS }));
     if (!this.state.hostId) this.state.hostId = id;
   }
 
@@ -151,6 +161,10 @@ export class LobbyRoom extends Room<{ state: InstanceType<typeof State> }> {
     }
     const member = this.state.members.get(id)!;
     const previous = this.latestInput.get(id);
+    if (!member.alive) {
+      this.latestInput.set(id, { ...payload, receivedAt: -Infinity });
+      return;
+    }
     if (payload.dash && !previous?.dash && !member.dashCooldownTicks && !this.pendingDash.has(id)) {
       this.pendingDash.set(id, payload);
     }
@@ -161,7 +175,25 @@ export class LobbyRoom extends Room<{ state: InstanceType<typeof State> }> {
 
   private stepSimulation() {
     const now = performance.now();
+    const tick = ++this.state.tick;
+    const events: CombatEvent[] = [];
+    const active = new Map<string, InstanceType<typeof Member>>();
+    const members = [...this.state.members].sort(([, a], [, b]) => a.slot - b.slot);
+    // Respawn decisions use positions before this step's movement.
+    for (const [id, member] of members) {
+      if (respawn(member, this.state.members.values(), tick)) {
+        events.push({ type: "respawn", playerId: id, position: { x: member.x, y: member.y } });
+      }
+    }
     for (const [id, member] of this.state.members) {
+      if (!member.alive) {
+        member.dashCooldownTicks = Math.max(0, member.dashCooldownTicks - 1);
+        member.shootCooldownTicks = Math.max(0, member.shootCooldownTicks - 1);
+        member.meleeCooldownTicks = Math.max(0, member.meleeCooldownTicks - 1);
+        continue;
+      }
+      active.set(id, member);
+      if (member.protectionUntilTick <= tick) member.protectionUntilTick = 0;
       const input = this.latestInput.get(id);
       const fresh = input && now - input.receivedAt < inputTimeoutMs;
       member.moveX = fresh ? input.moveX : 0;
@@ -181,7 +213,17 @@ export class LobbyRoom extends Room<{ state: InstanceType<typeof State> }> {
       stepPlayer(member, this.dashDirections.get(id));
       if (!member.dashTicks) this.dashDirections.delete(id);
     }
-    const { events } = this.combat.step(this.state.members, now - inputTimeoutMs);
+    const battle = this.combat.step(active, now - inputTimeoutMs, new LifeFrame(this.state.members, tick));
+    for (const event of battle.events) {
+      if (event.type !== "death") continue;
+      const member = this.state.members.get(event.targetId)!;
+      member.dashTicks = member.moveX = member.moveY = 0;
+      this.pendingDash.delete(event.targetId);
+      this.dashDirections.delete(event.targetId);
+      const input = this.latestInput.get(event.targetId);
+      if (input) input.receivedAt = -Infinity;
+    }
+    events.push(...battle.events);
     for (const [id, member] of this.state.members) {
       const defense = this.combat.activeDefense(id);
       member.defenseTicks = defense?.ticks ?? 0;
@@ -190,9 +232,8 @@ export class LobbyRoom extends Room<{ state: InstanceType<typeof State> }> {
         member.defenseAimY = defense.aim.y;
       }
     }
-    this.tick++;
     if (events.length) this.broadcast(COMBAT_EVENTS, {
-      matchId: this.state.matchId, eventId: this.tick, timeMs: this.tick * 1000 / SIMULATION_HZ, events,
+      matchId: this.state.matchId, eventId: tick, timeMs: tick * 1000 / SIMULATION_HZ, events,
     } satisfies CombatEventBatch);
   }
 }

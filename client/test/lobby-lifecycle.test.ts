@@ -32,12 +32,13 @@ function element(selector: string) {
 
 function makeRoom(initialState = true) {
   const state: LobbyState = {
-    roomCode: "ABCDEF", hostId: "local", phase: "Lobby", matchId: "",
+    roomCode: "ABCDEF", hostId: "local", phase: "Lobby", matchId: "", tick: 0,
     projectiles: new Map(),
     members: new Map([["local", {
       nickname: "Tester", connected: true, ready: false, slot: 0, x: 160, y: 160, moveX: 0, moveY: 0, aimX: 1, aimY: 0, dashTicks: 0, dashCooldownTicks: 0,
       shootCooldownTicks: 0, meleeCooldownTicks: 0,
       defenseTicks: 0, defenseAimX: 1, defenseAimY: 0,
+      hp: 100, maxHp: 100, alive: true, respawnAtTick: 0, protectionUntilTick: 0, kills: 0, deaths: 0, scoreHalf: 0,
     }]]),
   };
   let onLeave: (code: number) => void;

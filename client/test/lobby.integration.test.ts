@@ -7,6 +7,7 @@ import {
   SPAWN_POINTS, RoomError, normalizeRoomCode, type CombatEventBatch, type LobbyState, type MoveInput,
 } from "@rulebreak/shared";
 import { createGameServer } from "../../server/src/game-server";
+import type { LobbyRoom } from "../../server/src/lobby-room";
 
 type Lobby = Room<unknown, LobbyState>;
 const { server, transport } = createGameServer(false);
@@ -51,6 +52,61 @@ async function join(roomCode: unknown, nickname: unknown = "Guest") {
 function roster(room: Lobby) {
   return Array.from(room.state?.members ?? [], ([id, member]) => [id, member.nickname]);
 }
+
+test("LIFE-113 live room rejects forged state, stops dead input, revives on deadline and isolates scores", async () => {
+  const a = await create();
+  const b = await join(a.roomId);
+  const other = await create("Other room");
+  const room = matchMaker.getLocalRoomById(a.roomId) as LobbyRoom;
+  const victim = room.state.members.get(b.sessionId)!;
+  // Keep both players on a clear lane for real input and damage packets.
+  victim.x = 200;
+  const batches: CombatEventBatch[] = [];
+  for (const connection of [a, b, other]) {
+    connection.onMessage<CombatEventBatch>(COMBAT_EVENTS, batch => {
+      if (connection === a) batches.push(batch);
+    });
+  }
+  let seq = 0;
+  const send = (room: Lobby, fields: Record<string, unknown>) => room.send(MOVE_INPUT, {
+    matchId: "", seq: ++seq, moveX: 0, moveY: 0, aimX: 1, aimY: 0,
+    dash: false, shoot: false, melee: false, ...fields,
+  });
+  const errors: string[] = [];
+  b.onMessage(MOVE_INPUT_ERROR, reason => errors.push(reason));
+  send(b, { hp: 0, alive: false, deaths: 999, scoreHalf: 999 });
+  await expect.poll(() => errors).toContain("invalid_input");
+  const self = (room: Lobby) => room.state.members.get(room.sessionId)!;
+  expect(self(b).hp).toBe(100);
+  await expect.poll(() => self(b).protectionUntilTick, { timeout: 2000 }).toBe(0);
+  for (const hp of [82, 64, 46, 28, 10, 0]) {
+    await expect.poll(() => self(a).shootCooldownTicks).toBe(0);
+    send(a, { shoot: true });
+    send(a, {});
+    await expect.poll(() => self(b).hp).toBe(hp);
+  }
+  const death = batches.flatMap(batch => batch.events).filter(event => event.type === "death");
+  expect(death).toMatchObject([{ targetId: b.sessionId, killerId: a.sessionId }]);
+  expect(self(a)).toMatchObject({ kills: 1, scoreHalf: 2 });
+  expect(self(b)).toMatchObject({ alive: false, deaths: 1, hp: 0 });
+  const deadline = self(b).respawnAtTick;
+  const corpseX = self(b).x;
+  send(b, { moveX: 1, dash: true, melee: true });
+  send(b, { moveX: 1, shoot: true });
+  await delay(220);
+  expect(self(b)).toMatchObject({ x: corpseX, alive: false, dashTicks: 0, defenseTicks: 0 });
+  expect(batches.flatMap(batch => batch.events).some(event => event.type === "attack" && event.attackerId === b.sessionId))
+    .toBe(false);
+  await expect.poll(() => self(b).alive, { timeout: 3200 }).toBe(true);
+  const revived = batches.find(batch => batch.events.some(event => event.type === "respawn"));
+  expect(revived?.eventId).toBe(deadline);
+  expect(self(b)).toMatchObject({ hp: 100, deaths: 1, dashTicks: 0, shootCooldownTicks: 0,
+    meleeCooldownTicks: 0, protectionUntilTick: deadline + 60 });
+  const spawn = self(b).x;
+  await delay(120);
+  expect(self(b).x).toBe(spawn);
+  expect(self(other)).toMatchObject({ hp: 100, kills: 0, deaths: 0, scoreHalf: 0, respawnAtTick: 0 });
+}, 12000);
 
 test("FIGHT-012 validates attack packets, rejects stale input and isolates room combat state and events", async () => {
   const host = await create();

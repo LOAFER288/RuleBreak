@@ -58,7 +58,7 @@ Phase 1 只接入 create、join、移动 input、退出与断线清理。校验�
 | 事件 | 字段 |
 |---|---|
 | `attack` | `kind`（`shoot` 或 `melee`）、`attackerId`、`origin`、`aim` |
-| `hit` | `kind`、`attackerId`、`targetId`、`position`，近战附 `knockback.from` 与 `knockback.to`，表示权威推移起止位置 |
+| `hit` | `kind`、`attackerId`、`targetId`、`position`，施加近战击退时附 `knockback.from` 与 `knockback.to` |
 
 客户端以公开试验参数显示预期伤害，服务端命中记录供 Phase 2.3 接入扣血。
 
@@ -68,6 +68,11 @@ Phase 1 只接入 create、join、移动 input、退出与断线清理。校验�
 - `projectiles` 增加 `aimX, aimY, reflections`。弹反更新同一 ID 的所有者、位置和方向，方向为来弹方向反转 180°。服务端重置完整初始射程，并使用该模拟步剩余时间继续飞行。格挡、命中或到达生命周期边界删除弹道。
 - `combat-events` 新增 `reflect` 和 `block`，两者均带 `defenderId, projectileId, previousOwnerId, position, aim`。`position` 为接触点，弹反事件的 `aim` 为回弹方向，格挡事件的 `aim` 为防御的锁定方向。同一事件继续按房间连接及事件批号去重。收到格挡事件时，客户端播放效果，弹道去留以权威状态为准。
 - `hit` 新增 `damage`，即命中时的候选伤害。`attackerId` 为命中时的当前所有者，HUD 直接显示服务端给出的预期伤害。
+
+**Phase 2.3** 继续使用原 `input`，服务端拒绝客户端提交的 HP、击杀与积分字段。死亡期间验证序号，但不执行操作。状态新增 `tick`（50 Hz 模拟步号）以及成员的 `hp, maxHp, alive, respawnAtTick, protectionUntilTick, kills, deaths, scoreHalf`。截止步与状态的 `tick` 共用时基，字段为 0 表示无相应计时；积分显示为 `scoreHalf / 2`。
+
+- `hit.damage` 自此为实际扣除的 HP，`candidateDamage` 为候选伤害，远程的 `reflected` 标记反弹来源。不会对受保护或已死亡角色下发实际伤害的命中事件。
+- `death` 事件带 `targetId, killerId?, position, respawnAtTick`。`respawn` 带 `playerId, position`。仍按连接、局标识和事件批号去重。事件可能先于下一份状态补丁，击杀、死亡、HP 和积分以权威状态为准。
 
 ## 4. 恢复与同步演进
 

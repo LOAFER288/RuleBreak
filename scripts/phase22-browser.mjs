@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 
-export async function verifyCombat({ a, b, read, teal, orange, key, aim, sleep, waitFor }) {
+export async function verifyCombat({ a, b, read, teal, orange, key, aim, sleep, waitFor, code }) {
   const browsers = [a, b];
   const colors = [teal, orange];
   const hitText = "#combat-feedback";
@@ -16,7 +16,9 @@ export async function verifyCombat({ a, b, read, teal, orange, key, aim, sleep, 
       }
       requestAnimationFrame(recordFrame);
       const hit = document.querySelector("${hitText}");
-      new MutationObserver(() => window.combatHits.push({ text: hit.textContent, time: Date.now() }))
+      new MutationObserver(() => {
+        if (hit.textContent) window.combatHits.push({ text: hit.textContent, time: Date.now() });
+      })
         .observe(hit, { childList: true });
       document.querySelector("#game").focus();
     })()`);
@@ -130,11 +132,17 @@ export async function verifyCombat({ a, b, read, teal, orange, key, aim, sleep, 
   await sleep(600);
   assert((await log(a)).length === count + 2 && (await log(b)).length === count + 2);
 
-  // Return B to the upper side and push them into the wall's top face.
+  // Rejoin at full HP so both knockback checks are non-lethal.
+  await b.evalJS("document.querySelector('#leave-room').click()");
+  await waitFor(() => b.evalJS("document.querySelector('#room-panel').hidden"));
+  await b.evalJS(`document.querySelector('#room-code').value=${JSON.stringify(code)};
+    document.querySelector('#join-room').click()`);
+  await waitFor(async () => (await own(1)).n > 100);
   await move(1, "x", 568);
   await move(1, "y", 182);
   await move(1, "x", 480);
   await move(1, "y", 206);
+  await waitFor(() => b.evalJS("!document.querySelector('#life-status').textContent.includes('出生保护')"));
   const wallPushStart = await own(1);
   await strike(0, "right", wallPushStart);
   await expectHits(count + 3, /Phase21-A 近战命中 Phase21-B/);

@@ -25,6 +25,9 @@ const memberCount = document.querySelector("#member-count")!;
 const dashStatus = document.querySelector('#dash-status')!;
 const combatCooldowns = document.querySelector("#combat-cooldowns")!;
 const combatFeedback = document.querySelector("#combat-feedback")!;
+const lifeHp = document.querySelector("#life-hp")!;
+const lifeScore = document.querySelector("#life-score")!;
+const lifeStatus = document.querySelector("#life-status")!;
 const memberList = document.querySelector("#member-list")!;
 const game = document.querySelector<HTMLElement>("#game")!;
 
@@ -52,6 +55,7 @@ function clearRoom(stopInput?: () => void) {
   dashStatus.textContent = '';
   combatCooldowns.textContent = "";
   combatFeedback.textContent = "";
+  lifeHp.textContent = lifeScore.textContent = lifeStatus.textContent = "";
   arena.syncPlayers();
   arena.syncProjectiles();
 }
@@ -89,6 +93,7 @@ function renderState(state: LobbyState, sessionId: string) {
     item.textContent = member.nickname;
     if (id === state.hostId) item.append("（房主）");
     if (id === sessionId) item.append("（你）");
+    item.append(member.alive ? ` · ${member.hp} HP` : " · 已阵亡");
     return item;
   }));
 }
@@ -139,7 +144,10 @@ async function connect(action: "create" | "join") {
     joined.reconnection.enabled = false;
     stopInput = bindMovement(game, (input) => {
       joined.send(MOVE_INPUT, { matchId: joined.state?.matchId ?? "", ...input });
-    }, () => joined.state?.members.get(joined.sessionId));
+    }, () => {
+      const own = joined.state?.members.get(joined.sessionId);
+      return own?.alive ? own : undefined;
+    });
     let lastEventId = 0;
     joined.onMessage<CombatEventBatch>(COMBAT_EVENTS, (batch) => {
       if (room !== joined || batch.matchId !== joined.state?.matchId || batch.eventId <= lastEventId) return;
@@ -148,11 +156,16 @@ async function connect(action: "create" | "join") {
       const name = (id: string) => joined.state.members.get(id)?.nickname ?? "玩家";
       const feedback = batch.events.flatMap((event) => {
         if (event.type === "attack") return [];
+        if (event.type === "respawn") return [`${name(event.playerId)} 已复活`];
+        if (event.type === "death") {
+          return event.killerId ? [`${name(event.killerId)} 击杀 ${name(event.targetId)} · +1 分`]
+            : [`${name(event.targetId)} 已阵亡`];
+        }
         if (event.type !== "hit") {
           return [`${name(event.defenderId)} ${event.type === "reflect" ? "弹反" : "格挡"}了 ${name(event.previousOwnerId)} 的子弹`];
         }
         const weapon = event.kind === "melee" ? "近战" : "远程";
-        return [`${name(event.attackerId)} ${weapon}命中 ${name(event.targetId)} · 预期伤害 ${event.damage}`];
+        return [`${name(event.attackerId)} ${weapon}命中 ${name(event.targetId)} · ${event.damage} 伤害${event.reflected ? " · 弹反" : ""}`];
       });
       if (feedback.length) combatFeedback.textContent = feedback.join(" / ");
     });
@@ -162,12 +175,19 @@ async function connect(action: "create" | "join") {
       arena.syncPlayers(state.members, joined.sessionId);
       arena.syncProjectiles(state.projectiles);
       const own = state.members.get(joined.sessionId);
-      dashStatus.textContent = !own ? "" : own.dashTicks > 0 ? "冲刺中"
+      dashStatus.textContent = !own?.alive ? "" : own.dashTicks > 0 ? "冲刺中"
         : own.dashCooldownTicks > 0 ? "冲刺冷却 " + (own.dashCooldownTicks / SIMULATION_HZ).toFixed(1) + " s"
         : "冲刺就绪 · 空格";
-      combatCooldowns.textContent = own
+      combatCooldowns.textContent = own?.alive
         ? `左键射击 ${cooldown(own.shootCooldownTicks)} · 右键近战 ${cooldown(own.meleeCooldownTicks)}` : "";
-      const roster = JSON.stringify([state.hostId, Array.from(state.members.keys())]);
+      lifeHp.textContent = own ? `HP ${own.hp} / ${own.maxHp}` : "";
+      lifeScore.textContent = own ? `击杀 ${own.kills} · 死亡 ${own.deaths} · 积分 ${own.scoreHalf / 2}` : "";
+      const until = own?.alive ? own.protectionUntilTick : own?.respawnAtTick ?? 0;
+      const seconds = (Math.ceil(Math.max(0, until - state.tick) * 10 / SIMULATION_HZ) / 10).toFixed(1);
+      lifeStatus.textContent = !own ? "" : !own.alive ? `已阵亡 · ${seconds} s 后复活`
+        : until > state.tick ? `出生保护 ${seconds} s` : "";
+      const roster = JSON.stringify([state.hostId, Array.from(state.members, ([id, member]) =>
+        [id, member.hp, member.alive])]);
       if (roster === previousRoster) return;
       previousRoster = roster;
       renderState(state, joined.sessionId);
