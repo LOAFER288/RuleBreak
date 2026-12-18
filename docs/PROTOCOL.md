@@ -25,13 +25,15 @@
 | 请求 | 字段 | 验证与结果 |
 |---|---|---|
 | create / join | nickname，加入另带 roomCode | 昵称最多 16 字符，安全显示。验证房间码、容量及阶段，成功绑定 playerId 并下发当前状态 |
-| input | matchId、seq、moveX、moveY，后续加 aimX、aimY、melee、shoot、dash | seq 为会话内本局递增整数。移动轴各取 -1、0、1，斜向归一化。瞄准为有限方向向量，动作按键为布尔意图，冷却与合法性由服务端判定 |
+| input | matchId、seq、moveX、moveY、aimX、aimY、dash（Phase 2.1），后续加 melee、shoot | seq 为会话内本局递增整数。移动轴各取 -1、0、1，斜向归一化。瞄准为有限非零方向向量（服务端归一化），动作按键为布尔意图，冷却与合法性由服务端判定 |
 | ready / start | ready 带布尔值，start 无参数 | 仅本人改准备，房主按状态表请求开赛 |
 | vote | matchId、voteId、ruleId | 当前参赛者在线且未截止，候选合法。每人一票，可覆盖，死亡等待也可投票 |
 | rematch | matchId | 仅 Results 的房主可请求回房 |
 | leave / reconnect | 主动离开无参数，重连使用私有短期凭据 | 主动离开立即失去资格。重连只恢复原玩家和原房间，拒绝过期或无效凭据 |
 
 Phase 1 只接入 create、join、移动 input、退出与断线清理。校验消息形状、范围、频率、身份和阶段。无效、重复或过期输入不得改变状态。按键释放或窗口失焦发送零移动，断线立即清空输入。失败向本人返回可识别原因，如无效房间、已满、已锁定、无权限或会话失效，不回传敏感信息。
+
+**Phase 2.1**：继续在 Lobby、空 matchId 验证移动与冲刺。input 必须包含上述 7 个字段，不接受附加坐标或冷却值。dash 是空格按住意图，仅 false→true 的边沿请求启动；在冷却中的请求不排队。服务端记住当前模拟步前的首次合法边沿，避免短按因后续 release 被覆盖。按 50 Hz 模拟步计算冲刺 8 步、冷却 150 步（从启动计时），权威状态以 aimX/aimY、dashTicks、dashCooldownTicks 同步；客户端仅显示，20 Hz 同步可能跳过中间步。方向在开始时锁定，移动向量非零时优先，否则瞄准。玩家、输入和冲刺状态在离房时一起清理。
 
 ## 3. 服务端输出
 

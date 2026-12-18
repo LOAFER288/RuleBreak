@@ -5,9 +5,9 @@ import { schema, t } from "@colyseus/schema";
 import {
   MAX_PLAYERS, MOVE_INPUT, MOVE_INPUT_ERROR, ROOM_CODE_ALPHABET, ROOM_CODE_LENGTH,
   SIMULATION_HZ, SPAWN_POINTS, STATE_SYNC_HZ, RoomError, isMoveInput, normalizeNickname,
-  type LobbyState, type MoveInput,
+  type LobbyState, type MoveInput, type Position, unitDirection,
 } from "@rulebreak/shared";
-import { movePlayer } from "./movement.ts";
+import { startDash, stepPlayer } from "./movement.ts";
 
 const Member = schema({
   nickname: t.string(),
@@ -18,6 +18,10 @@ const Member = schema({
   y: t.float32(),
   moveX: t.int8().default(0),
   moveY: t.int8().default(0),
+  aimX: t.float32().default(1),
+  aimY: t.float32().default(0),
+  dashTicks: t.uint8().default(0),
+  dashCooldownTicks: t.uint16().default(0),
 });
 
 const State = schema({
@@ -54,6 +58,9 @@ export class LobbyRoom extends Room<{ state: InstanceType<typeof State> }> {
   maxMessagesPerSecond = 120;
   private readonly latestInput = new Map<string, MoveInput & { receivedAt: number }>();
 
+  private readonly pendingDash = new Map<string, MoveInput>();
+  private readonly dashDirections = new Map<string, Position>();
+
   static override async onAuth(_token: string, options: { nickname?: unknown } | null) {
     return { nickname: requireNickname(options?.nickname) };
   }
@@ -65,7 +72,7 @@ export class LobbyRoom extends Room<{ state: InstanceType<typeof State> }> {
     await this.setPrivate();
     this.patchRate = 1000 / STATE_SYNC_HZ;
     this.onMessage(MOVE_INPUT, (client, payload: unknown) => this.receiveInput(client, payload));
-    this.setFixedTimestep(({ dt }) => this.stepMovement(dt), SIMULATION_HZ);
+    this.setFixedTimestep(() => this.stepMovement(), SIMULATION_HZ);
   }
 
   onJoin(client: Client, options: { nickname?: unknown }) {
@@ -82,6 +89,8 @@ export class LobbyRoom extends Room<{ state: InstanceType<typeof State> }> {
   async onLeave(client: Client) {
     const id = client.sessionId;
     this.latestInput.delete(id);
+    this.pendingDash.delete(id);
+    this.dashDirections.delete(id);
     if (!this.state.members.delete(id)) return;
     if (this.state.hostId === id) {
       this.state.hostId = this.state.members.keys().next().value ?? "";
@@ -92,6 +101,8 @@ export class LobbyRoom extends Room<{ state: InstanceType<typeof State> }> {
 
   onDispose() {
     this.latestInput.clear();
+    this.pendingDash.clear();
+    this.dashDirections.clear();
     activeCodes.delete(this.roomId);
   }
 
@@ -106,17 +117,35 @@ export class LobbyRoom extends Room<{ state: InstanceType<typeof State> }> {
       client.send(MOVE_INPUT_ERROR, "stale_input");
       return;
     }
+    const member = this.state.members.get(id)!;
+    const previous = this.latestInput.get(id);
+    if (payload.dash && !previous?.dash && !member.dashCooldownTicks && !this.pendingDash.has(id)) {
+      this.pendingDash.set(id, payload);
+    }
     this.latestInput.set(id, { ...payload, receivedAt: performance.now() });
   }
 
-  private stepMovement(seconds: number) {
+  private stepMovement() {
     const now = performance.now();
     for (const [id, member] of this.state.members) {
       const input = this.latestInput.get(id);
       const fresh = input && now - input.receivedAt < inputTimeoutMs;
       member.moveX = fresh ? input.moveX : 0;
       member.moveY = fresh ? input.moveY : 0;
-      movePlayer(member, member.moveX, member.moveY, seconds);
+      if (fresh) {
+        const aim = unitDirection(input.aimX, input.aimY);
+        member.aimX = aim.x;
+        member.aimY = aim.y;
+      }
+      const request = this.pendingDash.get(id);
+      if (request) {
+        this.pendingDash.delete(id);
+        const direction = startDash(member, { x: request.moveX, y: request.moveY },
+          { x: request.aimX, y: request.aimY });
+        if (direction) this.dashDirections.set(id, direction);
+      }
+      stepPlayer(member, this.dashDirections.get(id));
+      if (!member.dashTicks) this.dashDirections.delete(id);
     }
   }
 }

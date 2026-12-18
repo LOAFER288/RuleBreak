@@ -11,7 +11,7 @@ vi.mock("phaser", () => ({
         graphics: () => ({
           fillStyle: () => ({ fillRect() {} }),
           lineStyle: () => ({ strokeRect() {} }),
-          lineBetween() {},
+          lineBetween() {}, clear() {}, setDepth() {}, destroy() {},
         }),
       };
     },
@@ -33,7 +33,7 @@ test("LIFE-004 destroys a partially created marker and clears a later complete m
     arena.create();
     const members = new Map<string, LobbyMember>([["local", {
       nickname: "Tester", connected: true, ready: false, slot: 0,
-      x: 160, y: 160, moveX: 0, moveY: 0,
+      x: 160, y: 160, moveX: 0, moveY: 0, aimX: 1, aimY: 0, dashTicks: 0, dashCooldownTicks: 0,
     }]]);
     expect(() => arena.syncPlayers(members, "local")).toThrow("nickname rendering failed");
     expect(body.destroy).toHaveBeenCalledOnce();

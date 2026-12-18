@@ -158,7 +158,7 @@ function ownPlayer(room: Lobby) {
 }
 
 function sendMove(room: Lobby, seq: number, moveX: MoveInput["moveX"], moveY: MoveInput["moveY"]) {
-  room.send(MOVE_INPUT, { matchId: "", seq, moveX, moveY } satisfies MoveInput);
+  room.send(MOVE_INPUT, { matchId: "", seq, moveX, moveY, aimX: 1, aimY: 0, dash: false } satisfies MoveInput);
 }
 
 test("MOVE-001 applies keyboard intent on the server and synchronizes the result", async () => {
@@ -189,7 +189,7 @@ test("MOVE-005 rejects forged coordinates, invalid axes, sequence and match ID",
   const host = await create();
   const errors: string[] = [];
   host.onMessage(MOVE_INPUT_ERROR, (reason) => errors.push(reason));
-  const valid = { matchId: "", seq: 1, moveX: 1, moveY: 0 };
+  const valid = { matchId: "", seq: 1, moveX: 1, moveY: 0, aimX: 1, aimY: 0, dash: false };
   for (const payload of [
     null,
     { ...valid, x: 900, y: 600 },
@@ -277,3 +277,40 @@ test("MOVE-009 isolates player IDs, positions and inputs between rooms", async (
   expect(first.state.members.has(second.sessionId)).toBe(false);
   expect(second.state.members.has(first.sessionId)).toBe(false);
 });
+
+test("DASH-003 validates aim and dash, preserves a tap, synchronizes dash and rejects cooldown bypass", async () => {
+  const host = await create();
+  const guest = await join(host.roomId);
+  const errors: string[] = [];
+  host.onMessage(MOVE_INPUT_ERROR, reason => errors.push(reason));
+  const base = { matchId: "", seq: 1, moveX: 0, moveY: 0, aimX: 0, aimY: 1, dash: true };
+  for (const payload of [
+    { ...base, aimX: NaN }, { ...base, aimY: Infinity }, { ...base, aimY: 0 },
+    { ...base, dash: 1 }, { ...base, dashCooldownTicks: 0 },
+  ]) host.send(MOVE_INPUT, payload);
+  await expect.poll(() => errors).toEqual(Array(5).fill("invalid_input"));
+  host.send(MOVE_INPUT, base);
+  host.send(MOVE_INPUT, { ...base, seq: 2, dash: false });
+  await expect.poll(() => guest.state?.members.get(host.sessionId)?.dashTicks, { interval: 10 }).toBeGreaterThan(0);
+  await expect.poll(() => ownPlayer(host)?.dashTicks).toBe(0);
+  expect(ownPlayer(host)?.y).toBeCloseTo(SPAWN_POINTS[0].y + 72);
+  expect(ownPlayer(host)?.aimY).toBe(1);
+  host.send(MOVE_INPUT, { ...base, seq: 1 });
+  host.send(MOVE_INPUT, { ...base, seq: 3 });
+  host.send(MOVE_INPUT, { ...base, seq: 4, dash: false });
+  host.send(MOVE_INPUT, { ...base, seq: 5 });
+  await expect.poll(() => errors.at(-1)).toBe("stale_input");
+  await delay(250);
+  expect(ownPlayer(host)?.y).toBeCloseTo(SPAWN_POINTS[0].y + 72);
+  expect(ownPlayer(host)?.dashCooldownTicks).toBeGreaterThan(0);
+  await expect.poll(() => ownPlayer(host)?.dashCooldownTicks, { timeout: 4000 }).toBe(0);
+  // Holding the old request does not auto-trigger at cooldown expiry.
+  host.send(MOVE_INPUT, { ...base, seq: 6 });
+  await delay(200);
+  expect(ownPlayer(host)?.y).toBeCloseTo(SPAWN_POINTS[0].y + 72);
+  host.send(MOVE_INPUT, { ...base, seq: 7, dash: false });
+  host.send(MOVE_INPUT, { ...base, seq: 8, aimX: 1, aimY: 0 });
+  await expect.poll(() => ownPlayer(host)?.dashTicks, { interval: 10 }).toBeGreaterThan(0);
+  await expect.poll(() => ownPlayer(host)?.dashTicks).toBe(0);
+  expect(ownPlayer(host)?.x).toBeCloseTo(SPAWN_POINTS[0].x + 72);
+}, 8000);

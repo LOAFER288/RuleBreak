@@ -22,6 +22,10 @@ export interface LobbyMember extends Position {
   slot: number;
   moveX: number;
   moveY: number;
+  aimX: number;
+  aimY: number;
+  dashTicks: number;
+  dashCooldownTicks: number;
 }
 
 export interface LobbyState {

@@ -32,7 +32,7 @@ function makeRoom(initialState = true) {
   const state: LobbyState = {
     roomCode: "ABCDEF", hostId: "local", phase: "Lobby", matchId: "",
     members: new Map([["local", {
-      nickname: "Tester", connected: true, ready: false, slot: 0, x: 160, y: 160, moveX: 0, moveY: 0,
+      nickname: "Tester", connected: true, ready: false, slot: 0, x: 160, y: 160, moveX: 0, moveY: 0, aimX: 1, aimY: 0, dashTicks: 0, dashCooldownTicks: 0,
     }]]),
   };
   let onLeave: (code: number) => void;

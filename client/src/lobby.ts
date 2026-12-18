@@ -1,6 +1,6 @@
 import { Client, CloseCode, MatchMakeError, ServerError, type Room, type SeatReservation } from "@colyseus/sdk";
 import {
-  LOBBY_JOIN_PATH, LOBBY_ROOM, MAX_PLAYERS, MOVE_INPUT, MOVE_INPUT_ERROR, RoomError,
+  LOBBY_JOIN_PATH, LOBBY_ROOM, MAX_PLAYERS, MOVE_INPUT, MOVE_INPUT_ERROR, SIMULATION_HZ, RoomError,
   normalizeNickname, normalizeRoomCode,
   type LobbyState,
 } from "@rulebreak/shared";
@@ -21,6 +21,7 @@ const errorBox = document.querySelector<HTMLElement>("#room-error")!;
 const roomPanel = document.querySelector<HTMLElement>("#room-panel")!;
 const roomCodeLabel = document.querySelector("#current-room-code")!;
 const memberCount = document.querySelector("#member-count")!;
+const dashStatus = document.querySelector('#dash-status')!;
 const memberList = document.querySelector("#member-list")!;
 const game = document.querySelector<HTMLElement>("#game")!;
 
@@ -45,6 +46,7 @@ function clearRoom(stopInput?: () => void) {
   roomCodeLabel.textContent = "";
   memberCount.textContent = "";
   memberList.replaceChildren();
+  dashStatus.textContent = '';
   arena.syncPlayers();
 }
 
@@ -127,11 +129,15 @@ async function connect(action: "create" | "join") {
     joined.reconnection.enabled = false;
     stopInput = bindMovement(game, (input) => {
       joined.send(MOVE_INPUT, { matchId: joined.state?.matchId ?? "", ...input });
-    });
+    }, () => joined.state?.members.get(joined.sessionId));
     let previousRoster = "";
     const syncState = (state: LobbyState) => {
       if (room !== joined) return;
       arena.syncPlayers(state.members, joined.sessionId);
+      const own = state.members.get(joined.sessionId);
+      dashStatus.textContent = !own ? "" : own.dashTicks > 0 ? "冲刺中"
+        : own.dashCooldownTicks > 0 ? "冲刺冷却 " + (own.dashCooldownTicks / SIMULATION_HZ).toFixed(1) + " s"
+        : "冲刺就绪 · 空格";
       const roster = JSON.stringify([state.hostId, Array.from(state.members.keys())]);
       if (roster === previousRoster) return;
       previousRoster = roster;
