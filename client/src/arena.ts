@@ -44,15 +44,23 @@ class ArenaScene extends Phaser.Scene {
       if (!marker) {
         const own = id === this.sessionId;
         const body = this.add.circle(member.x, member.y, PLAYER_RADIUS, playerColors[member.slot]);
-        body.setStrokeStyle(own ? 3 : 1, own ? 0xffffff : 0x14242e);
-        body.setDepth(own ? 2 : 1);
-        const label = this.add.text(0, 0, own ? `${member.nickname}（你）` : member.nickname, {
-          fontFamily: "system-ui, sans-serif",
-          fontSize: "17px",
-          color: "#ffffff",
-          stroke: "#101820",
-          strokeThickness: 4,
-        }).setDepth(3).setOrigin(0.5);
+        let label: Phaser.GameObjects.Text | undefined;
+        try {
+          body.setStrokeStyle(own ? 3 : 1, own ? 0xffffff : 0x14242e);
+          body.setDepth(own ? 2 : 1);
+          label = this.add.text(0, 0, own ? `${member.nickname}（你）` : member.nickname, {
+            fontFamily: "system-ui, sans-serif",
+            fontSize: "17px",
+            color: "#ffffff",
+            stroke: "#101820",
+            strokeThickness: 4,
+          });
+          label.setDepth(3).setOrigin(0.5);
+        } catch (error) {
+          label?.destroy();
+          body.destroy();
+          throw error;
+        }
         marker = { body, label };
         this.markers.set(id, marker);
       }

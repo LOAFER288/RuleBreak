@@ -39,6 +39,36 @@ function updateControls() {
   leaveButton.disabled = busy;
 }
 
+function clearRoom(stopInput?: () => void) {
+  room = undefined;
+  stopInput?.();
+  roomCodeLabel.textContent = "";
+  memberCount.textContent = "";
+  memberList.replaceChildren();
+  arena.syncPlayers();
+}
+
+async function rollbackRoom(joined: Lobby, stopInput?: () => void) {
+  if (room !== joined) return;
+  busy = true;
+  status.textContent = "当前未加入房间";
+  showError("房间初始化失败，请重新创建或加入房间。");
+  try {
+    clearRoom(stopInput);
+  } finally {
+    updateControls();
+    try {
+      // Close the socket directly: the local session is already discarded.
+      await joined.leave(false);
+    } catch (error) {
+      console.error("Failed to close the room during initialization rollback", error);
+    } finally {
+      busy = false;
+      updateControls();
+    }
+  }
+}
+
 function renderState(state: LobbyState, sessionId: string) {
   roomCodeLabel.textContent = state.roomCode;
   memberCount.textContent = `${state.members.size} / ${MAX_PLAYERS} 人`;
@@ -83,16 +113,19 @@ async function connect(action: "create" | "join") {
   showError("");
   updateControls();
   status.textContent = "正在连接…";
+  let connected: Lobby | undefined;
+  let stopInput: (() => void) | undefined;
   try {
     if (action === "create") {
-      room = await sdk.create<LobbyState>(LOBBY_ROOM, { nickname });
+      connected = await sdk.create<LobbyState>(LOBBY_ROOM, { nickname });
     } else {
       const response = await sdk.http.post(LOBBY_JOIN_PATH, { body: { roomCode, nickname } });
-      room = await sdk.consumeSeatReservation<LobbyState>(response.data as SeatReservation);
+      connected = await sdk.consumeSeatReservation<LobbyState>(response.data as SeatReservation);
     }
-    const joined = room;
+    const joined = connected;
+    room = joined;
     joined.reconnection.enabled = false;
-    const stopInput = bindMovement(game, (input) => {
+    stopInput = bindMovement(game, (input) => {
       joined.send(MOVE_INPUT, { matchId: joined.state?.matchId ?? "", ...input });
     });
     let previousRoster = "";
@@ -104,16 +137,19 @@ async function connect(action: "create" | "join") {
       previousRoster = roster;
       renderState(state, joined.sessionId);
     };
-    joined.onStateChange(syncState);
-    joined.onMessage(MOVE_INPUT_ERROR, () => showError("服务端拒绝了本次移动输入。"));
+    joined.onStateChange((state) => {
+      try {
+        syncState(state);
+      } catch {
+        void rollbackRoom(joined, stopInput).catch(console.error);
+      }
+    });
+    joined.onMessage(MOVE_INPUT_ERROR, () => {
+      if (room === joined) showError("服务端拒绝了本次移动输入。");
+    });
     joined.onLeave((code) => {
       if (room !== joined) return;
-      stopInput();
-      arena.syncPlayers();
-      room = undefined;
-      roomCodeLabel.textContent = "";
-      memberCount.textContent = "";
-      memberList.replaceChildren();
+      clearRoom(stopInput);
       status.textContent = code === CloseCode.CONSENTED ? "已离开房间" : "已与房间断开连接";
       if (code !== CloseCode.CONSENTED) showError("连接已断开，请重新创建或加入房间。");
       updateControls();
@@ -122,8 +158,12 @@ async function connect(action: "create" | "join") {
     status.textContent = "已连接到房间";
     game.focus({ preventScroll: true });
   } catch (error) {
-    status.textContent = "当前未加入房间";
-    showError(connectionError(error));
+    if (connected) {
+      await rollbackRoom(connected, stopInput).catch(console.error);
+    } else {
+      status.textContent = "当前未加入房间";
+      showError(connectionError(error));
+    }
   } finally {
     busy = false;
     updateControls();

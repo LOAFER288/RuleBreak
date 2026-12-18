@@ -28,29 +28,34 @@ export function bindMovement(element: HTMLElement, send: (input: Omit<MoveInput,
     updateDirection();
   }
 
-  element.addEventListener("keydown", (event) => {
-    if (!movementKeys.has(event.code) || event.ctrlKey || event.altKey || event.metaKey) return;
-    event.preventDefault();
-    held.add(event.code);
-    updateDirection();
-  }, options);
-  element.addEventListener("keyup", (event) => {
-    if (!movementKeys.has(event.code)) return;
-    event.preventDefault();
-    held.delete(event.code);
-    updateDirection();
-  }, options);
-  element.addEventListener("blur", release, options);
-  window.addEventListener("blur", release, options);
-  document.addEventListener("visibilitychange", () => {
-    if (document.hidden) release();
-  }, options);
+  try {
+    element.addEventListener("keydown", (event) => {
+      if (!movementKeys.has(event.code) || event.ctrlKey || event.altKey || event.metaKey) return;
+      event.preventDefault();
+      held.add(event.code);
+      updateDirection();
+    }, options);
+    element.addEventListener("keyup", (event) => {
+      if (!movementKeys.has(event.code)) return;
+      event.preventDefault();
+      held.delete(event.code);
+      updateDirection();
+    }, options);
+    element.addEventListener("blur", release, options);
+    window.addEventListener("blur", release, options);
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) release();
+    }, options);
 
-  const heartbeat = window.setInterval(() => {
-    if (moveX || moveY) transmit();
-  }, 1000 / INPUT_HZ);
-  return () => {
+    const heartbeat = window.setInterval(() => {
+      if (moveX || moveY) transmit();
+    }, 1000 / INPUT_HZ);
+    return () => {
+      controller.abort();
+      window.clearInterval(heartbeat);
+    };
+  } catch (error) {
     controller.abort();
-    window.clearInterval(heartbeat);
-  };
+    throw error;
+  }
 }
