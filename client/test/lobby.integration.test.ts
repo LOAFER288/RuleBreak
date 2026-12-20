@@ -7,10 +7,14 @@ import {
   SPAWN_POINTS, RoomError, normalizeRoomCode, type CombatEventBatch, type LobbyState, type MoveInput,
 } from "@rulebreak/shared";
 import { createGameServer } from "../../server/src/game-server";
-import type { LobbyRoom } from "../../server/src/lobby-room";
+import { LobbyRoom } from "../../server/src/lobby-room";
 
 type Lobby = Room<unknown, LobbyState>;
-const { server, transport } = createGameServer(false);
+// Legacy combat/movement regression fixture, never registered in the real entrypoint.
+class CombatTestRoom extends LobbyRoom {
+  protected override readonly testCombatInLobby = true;
+}
+const { server, transport } = createGameServer(false, CombatTestRoom);
 const connections = new Set<Lobby>();
 let endpoint: string;
 

@@ -1,9 +1,10 @@
-import { randomInt } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { Room, ServerError, type Client } from "@colyseus/core";
 import { schema, t } from "@colyseus/schema";
 import {
   COMBAT_EVENTS, MAX_HP, MAX_PLAYERS, MOVE_INPUT, MOVE_INPUT_ERROR, ROOM_CODE_ALPHABET, ROOM_CODE_LENGTH,
+  MATCH_COUNTDOWN_MS, MATCH_ERROR, READY, START, type MatchPhase,
   SIMULATION_HZ, SPAWN_POINTS, SPAWN_PROTECTION_TICKS, STATE_SYNC_HZ, RoomError, isMoveInput, normalizeNickname,
   type CombatEvent, type CombatEventBatch, type LobbyState, type MoveInput, type Position, unitDirection,
 } from "@rulebreak/shared";
@@ -47,8 +48,11 @@ const Projectile = schema({
 const State = schema({
   roomCode: t.string(),
   hostId: t.string().default(""),
-  phase: t.string<"Lobby">().default("Lobby"),
+  phase: t.string<MatchPhase>().default("Lobby"),
   matchId: t.string().default(""),
+  serverTime: t.float64().default(0),
+  startsAt: t.float64().default(0),
+  endsAt: t.float64().default(0),
   tick: t.uint32().default(0),
   members: t.map(Member),
   projectiles: t.map(Projectile),
@@ -78,9 +82,11 @@ function requireNickname(value: unknown) {
 export class LobbyRoom extends Room<{ state: InstanceType<typeof State> }> {
   maxClients = MAX_PLAYERS;
   maxMessagesPerSecond = 120;
+  // Only a process-local test subclass may opt into the legacy simulation.
+  protected readonly testCombatInLobby: boolean = false;
   private readonly latestInput = new Map<string, MoveInput & { receivedAt: number }>();
 
-  private readonly pendingDash = new Map<string, MoveInput>();
+  private readonly pendingDash = new Map<string, MoveInput & { receivedAt: number }>();
   private readonly dashDirections = new Map<string, Position>();
   private readonly combat = new Combat({
     set: (id, state) => {
@@ -111,10 +117,14 @@ export class LobbyRoom extends Room<{ state: InstanceType<typeof State> }> {
     await this.setPrivate();
     this.patchRate = 1000 / STATE_SYNC_HZ;
     this.onMessage(MOVE_INPUT, (client, payload: unknown) => this.receiveInput(client, payload));
+    this.onMessage(READY, (client, payload: unknown) => this.receiveReady(client, payload));
+    this.onMessage(START, (client, payload: unknown) => this.receiveStart(client, payload));
     this.setFixedTimestep(() => this.stepSimulation(), SIMULATION_HZ);
   }
 
   onJoin(client: Client, options: { nickname?: unknown }) {
+    // A previously reserved seat may connect after the room was locked.
+    if (this.state.phase !== "Lobby") throw new ServerError(RoomError.locked, "Match already started");
     const nickname = requireNickname(options?.nickname);
     const id = client.sessionId;
     const occupiedSlots = new Set(Array.from(this.state.members.values(), (member) => member.slot));
@@ -136,6 +146,7 @@ export class LobbyRoom extends Room<{ state: InstanceType<typeof State> }> {
     if (this.state.hostId === id) {
       this.state.hostId = this.state.members.keys().next().value ?? "";
     }
+    if (this.state.phase === "Countdown") this.cancelCountdown();
     // Colyseus disposes an empty room after onLeave returns and pending seats are released.
     if (this.state.members.size === 0) await delay(emptyRoomGraceMs);
   }
@@ -150,7 +161,11 @@ export class LobbyRoom extends Room<{ state: InstanceType<typeof State> }> {
 
   private receiveInput(client: Client, payload: unknown) {
     const id = client.sessionId;
-    if (!this.state.members.has(id) || this.state.phase !== "Lobby") return;
+    if (!this.state.members.has(id)) return;
+    if (!this.canSimulate()) {
+      client.send(MOVE_INPUT_ERROR, "not_playing");
+      return;
+    }
     if (!isMoveInput(payload) || payload.matchId !== this.state.matchId) {
       client.send(MOVE_INPUT_ERROR, "invalid_input");
       return;
@@ -165,16 +180,95 @@ export class LobbyRoom extends Room<{ state: InstanceType<typeof State> }> {
       this.latestInput.set(id, { ...payload, receivedAt: -Infinity });
       return;
     }
-    if (payload.dash && !previous?.dash && !member.dashCooldownTicks && !this.pendingDash.has(id)) {
-      this.pendingDash.set(id, payload);
-    }
     const receivedAt = performance.now();
+    if (payload.dash && !previous?.dash && !member.dashCooldownTicks && !this.pendingDash.has(id)) {
+      this.pendingDash.set(id, { ...payload, receivedAt });
+    }
     this.combat.receive(id, member, payload, previous, receivedAt);
     this.latestInput.set(id, { ...payload, receivedAt });
   }
 
+  private canSimulate() {
+    return this.state.phase === "Playing" || (this.testCombatInLobby && this.state.phase === "Lobby");
+  }
+
+  private readyToStart() {
+    return this.state.members.size >= 2 &&
+      [...this.state.members.values()].every(member => member.connected && member.ready);
+  }
+
+  private receiveReady(client: Client, payload: unknown) {
+    const member = this.state.members.get(client.sessionId);
+    if (!member || typeof payload !== "boolean" ||
+        (this.state.phase !== "Lobby" && this.state.phase !== "Countdown")) {
+      client.send(MATCH_ERROR, "invalid_ready");
+      return;
+    }
+    member.ready = payload;
+    if (this.state.phase === "Countdown" && !this.readyToStart()) this.cancelCountdown();
+  }
+
+  private receiveStart(client: Client, payload: unknown) {
+    if (client.sessionId !== this.state.hostId || !this.state.members.has(client.sessionId)) {
+      client.send(MATCH_ERROR, "not_host");
+      return;
+    }
+    if (payload !== undefined && payload !== null) {
+      client.send(MATCH_ERROR, "invalid_start");
+      return;
+    }
+    if (this.state.phase !== "Lobby") {
+      client.send(MATCH_ERROR, "already_started");
+      return;
+    }
+    if (!this.readyToStart()) {
+      client.send(MATCH_ERROR, "not_ready");
+      return;
+    }
+    const now = performance.timeOrigin + performance.now();
+    this.state.phase = "Countdown";
+    this.state.matchId = randomUUID();
+    this.state.serverTime = now;
+    this.state.startsAt = now + MATCH_COUNTDOWN_MS;
+    this.state.endsAt = 0;
+    void this.lock();
+  }
+
+  private cancelCountdown() {
+    this.state.phase = "Lobby";
+    this.state.matchId = "";
+    this.state.startsAt = this.state.endsAt = 0;
+    // A changed roster requires renewed consent from everyone.
+    for (const member of this.state.members.values()) member.ready = false;
+    void this.unlock();
+    this.broadcast(MATCH_ERROR, "countdown_cancelled");
+  }
+
+  private beginMatch(now: number) {
+    this.latestInput.clear();
+    this.pendingDash.clear();
+    this.dashDirections.clear();
+    this.combat.clear();
+    this.state.tick = 0;
+    for (const [id, member] of this.state.members) {
+      // Reconstruct from schema defaults rather than carrying any per-life fields.
+      const { nickname, slot, connected, ready } = member;
+      this.state.members.set(id, new Member({ nickname, slot, connected, ready,
+        ...SPAWN_POINTS[slot], protectionUntilTick: 1 + SPAWN_PROTECTION_TICKS }));
+    }
+    this.state.startsAt = now;
+    this.state.phase = "Playing";
+  }
+
   private stepSimulation() {
     const now = performance.now();
+    this.state.serverTime = performance.timeOrigin + now;
+    if (this.state.phase === "Countdown") {
+      if (!this.readyToStart()) this.cancelCountdown();
+      else if (this.state.serverTime >= this.state.startsAt) this.beginMatch(this.state.serverTime);
+      return;
+    }
+    if (!this.canSimulate()) return;
     const tick = ++this.state.tick;
     const events: CombatEvent[] = [];
     const active = new Map<string, InstanceType<typeof Member>>();
@@ -206,9 +300,11 @@ export class LobbyRoom extends Room<{ state: InstanceType<typeof State> }> {
       const request = this.pendingDash.get(id);
       if (request) {
         this.pendingDash.delete(id);
-        const direction = startDash(member, { x: request.moveX, y: request.moveY },
-          { x: request.aimX, y: request.aimY });
-        if (direction) this.dashDirections.set(id, direction);
+        if (now - request.receivedAt < inputTimeoutMs) {
+          const direction = startDash(member, { x: request.moveX, y: request.moveY },
+            { x: request.aimX, y: request.aimY });
+          if (direction) this.dashDirections.set(id, direction);
+        }
       }
       stepPlayer(member, this.dashDirections.get(id));
       if (!member.dashTicks) this.dashDirections.delete(id);

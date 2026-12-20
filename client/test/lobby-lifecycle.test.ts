@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { COMBAT_EVENTS, INPUT_HZ, type CombatEventBatch, type LobbyState } from "@rulebreak/shared";
+import { COMBAT_EVENTS, INPUT_HZ, READY, START, MOVE_INPUT, type CombatEventBatch, type LobbyState } from "@rulebreak/shared";
 
 const { create, syncPlayers, showCombat } = vi.hoisted(() => ({
   create: vi.fn(), syncPlayers: vi.fn(), showCombat: vi.fn(),
@@ -32,7 +32,8 @@ function element(selector: string) {
 
 function makeRoom(initialState = true) {
   const state: LobbyState = {
-    roomCode: "ABCDEF", hostId: "local", phase: "Lobby", matchId: "", tick: 0,
+    roomCode: "ABCDEF", hostId: "local", phase: "Playing", matchId: "test-match", tick: 0,
+    serverTime: 0, startsAt: 0, endsAt: 0,
     projectiles: new Map(),
     members: new Map([["local", {
       nickname: "Tester", connected: true, ready: false, slot: 0, x: 160, y: 160, moveX: 0, moveY: 0, aimX: 1, aimY: 0, dashTicks: 0, dashCooldownTicks: 0,
@@ -155,7 +156,7 @@ test("FIGHT-013 plays only fresh combat batches for the active connection", asyn
   await vi.advanceTimersByTimeAsync(0);
   const handler = (target: typeof first) =>
     target.onMessage.mock.calls.find(([name]) => name === COMBAT_EVENTS)?.[1];
-  const batch: CombatEventBatch = { eventId: 7, timeMs: 140, matchId: "", events: [
+  const batch: CombatEventBatch = { eventId: 7, timeMs: 140, matchId: "test-match", events: [
     { type: "attack", kind: "shoot", attackerId: "local", origin: { x: 160, y: 160 }, aim: { x: 1, y: 0 } },
   ] };
   const receive = handler(first);
@@ -172,4 +173,43 @@ test("FIGHT-013 plays only fresh combat batches for the active connection", asyn
   handler(next)({ ...batch, eventId: 1 });
   expect(showCombat).toHaveBeenCalledTimes(2);
   await next.leave();
+});
+
+test("MATCH-UI-001 gates controls and resets held input at the Playing transition", async () => {
+  const next = makeRoom();
+  const state = next.state!;
+  state.phase = "Lobby";
+  state.matchId = "";
+  create.mockResolvedValueOnce(next);
+  clickCreate();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(element("#start-match").disabled).toBe(true);
+  element("#ready-player").dispatchEvent(new Event("click"));
+  expect(next.send).toHaveBeenLastCalledWith(READY, true);
+  pressKey();
+  expect(next.send.mock.calls.filter(([name]) => name === MOVE_INPUT)).toEqual([]);
+  const own = state.members.get("local")!;
+  own.ready = true;
+  (state.members as Map<string, typeof own>).set("guest", { ...own, slot: 1 });
+  next.pushState();
+  expect(element("#start-match").disabled).toBe(false);
+  element("#start-match").dispatchEvent(new Event("click"));
+  expect(next.send).toHaveBeenLastCalledWith(START);
+  state.phase = "Countdown";
+  state.matchId = "new-match";
+  state.startsAt = 3000;
+  next.pushState();
+  expect(element("#match-status").textContent).toContain("3");
+  expect(element("#start-match").disabled).toBe(true);
+  state.serverTime = 2050;
+  next.pushState();
+  expect(element("#match-status").textContent).toContain("1");
+  state.phase = "Playing";
+  next.pushState();
+  await vi.advanceTimersByTimeAsync(1000 / INPUT_HZ);
+  expect(next.send.mock.calls.filter(([name]) => name === MOVE_INPUT)).toEqual([]);
+  pressKey();
+  expect(next.send).toHaveBeenLastCalledWith(MOVE_INPUT, expect.objectContaining({ matchId: "new-match", seq: 1, moveX: 1 }));
+  await next.leave();
+  expect(vi.getTimerCount()).toBe(0);
 });

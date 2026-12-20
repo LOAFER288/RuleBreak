@@ -16,7 +16,7 @@ export const joinLobby = createEndpoint(LOBBY_JOIN_PATH, { method: "POST" }, asy
     if (room.hasReachedMaxClients()) {
       throw ctx.error(RoomError.full, { message: "Room is full" });
     }
-    if (room.locked) throw ctx.error(RoomError.locked, { message: "Room is locked" });
+    if (room.locked || room.state.phase !== "Lobby") throw ctx.error(RoomError.locked, { message: "Room is locked" });
   };
 
   availableLobby();

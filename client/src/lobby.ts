@@ -2,6 +2,7 @@ import { Client, CloseCode, MatchMakeError, ServerError, type Room, type SeatRes
 import {
   COMBAT_EVENTS, LOBBY_JOIN_PATH, LOBBY_ROOM, MAX_PLAYERS, MOVE_INPUT, MOVE_INPUT_ERROR,
   SIMULATION_HZ, RoomError,
+  MATCH_ERROR, READY, START,
   normalizeNickname, normalizeRoomCode,
   type CombatEventBatch, type LobbyState,
 } from "@rulebreak/shared";
@@ -29,6 +30,9 @@ const lifeHp = document.querySelector("#life-hp")!;
 const lifeScore = document.querySelector("#life-score")!;
 const lifeStatus = document.querySelector("#life-status")!;
 const memberList = document.querySelector("#member-list")!;
+const readyButton = document.querySelector<HTMLButtonElement>("#ready-player")!;
+const startButton = document.querySelector<HTMLButtonElement>("#start-match")!;
+const matchStatus = document.querySelector("#match-status")!;
 const game = document.querySelector<HTMLElement>("#game")!;
 
 let room: Lobby | undefined;
@@ -52,6 +56,8 @@ function clearRoom(stopInput?: () => void) {
   roomCodeLabel.textContent = "";
   memberCount.textContent = "";
   memberList.replaceChildren();
+  matchStatus.textContent = "";
+  readyButton.disabled = startButton.disabled = true;
   dashStatus.textContent = '';
   combatCooldowns.textContent = "";
   combatFeedback.textContent = "";
@@ -91,6 +97,7 @@ function renderState(state: LobbyState, sessionId: string) {
   memberList.replaceChildren(...Array.from(state.members, ([id, member]) => {
     const item = document.createElement("li");
     item.textContent = member.nickname;
+    item.append(member.ready ? " · 已准备" : " · 未准备");
     if (id === state.hostId) item.append("（房主）");
     if (id === sessionId) item.append("（你）");
     item.append(member.alive ? ` · ${member.hp} HP` : " · 已阵亡");
@@ -142,15 +149,17 @@ async function connect(action: "create" | "join") {
     const joined = connected;
     room = joined;
     joined.reconnection.enabled = false;
-    stopInput = bindMovement(game, (input) => {
-      joined.send(MOVE_INPUT, { matchId: joined.state?.matchId ?? "", ...input });
+    const bindInput = () => bindMovement(game, (input) => {
+      if (joined.state?.phase === "Playing") joined.send(MOVE_INPUT, { matchId: joined.state.matchId, ...input });
     }, () => {
       const own = joined.state?.members.get(joined.sessionId);
-      return own?.alive ? own : undefined;
+      return joined.state?.phase === "Playing" && own?.alive ? own : undefined;
     });
+    stopInput = bindInput();
+    let inputMatch = joined.state?.phase === "Playing" ? joined.state.matchId : "";
     let lastEventId = 0;
     joined.onMessage<CombatEventBatch>(COMBAT_EVENTS, (batch) => {
-      if (room !== joined || batch.matchId !== joined.state?.matchId || batch.eventId <= lastEventId) return;
+      if (room !== joined || joined.state?.phase !== "Playing" || batch.matchId !== joined.state.matchId || batch.eventId <= lastEventId) return;
       lastEventId = batch.eventId;
       arena.showCombat(batch.events);
       const name = (id: string) => joined.state.members.get(id)?.nickname ?? "玩家";
@@ -175,6 +184,25 @@ async function connect(action: "create" | "join") {
       arena.syncPlayers(state.members, joined.sessionId);
       arena.syncProjectiles(state.projectiles);
       const own = state.members.get(joined.sessionId);
+      const playing = state.phase === "Playing";
+      const nextInputMatch = playing ? state.matchId : "";
+      if (nextInputMatch !== inputMatch) {
+        stopInput?.();
+        stopInput = bindInput();
+        inputMatch = nextInputMatch;
+        lastEventId = 0;
+        combatFeedback.textContent = "";
+        if (playing) game.focus({ preventScroll: true });
+      }
+      readyButton.disabled = !own || (state.phase !== "Lobby" && state.phase !== "Countdown");
+      readyButton.textContent = own?.ready ? "取消准备" : "准备";
+      startButton.hidden = state.hostId !== joined.sessionId;
+      startButton.disabled = state.phase !== "Lobby" || state.members.size < 2 ||
+        ![...state.members.values()].every(member => member.connected && member.ready);
+      const phaseLabel = state.phase === "Countdown"
+        ? `比赛即将开始：${Math.max(1, Math.ceil((state.startsAt - state.serverTime) / 1000))}`
+        : playing ? "比赛已开始" : state.phase === "Results" ? "比赛结束" : "等待所有玩家准备";
+      if (matchStatus.textContent !== phaseLabel) matchStatus.textContent = phaseLabel;
       dashStatus.textContent = !own?.alive ? "" : own.dashTicks > 0 ? "冲刺中"
         : own.dashCooldownTicks > 0 ? "冲刺冷却 " + (own.dashCooldownTicks / SIMULATION_HZ).toFixed(1) + " s"
         : "冲刺就绪 · 空格";
@@ -187,7 +215,7 @@ async function connect(action: "create" | "join") {
       lifeStatus.textContent = !own ? "" : !own.alive ? `已阵亡 · ${seconds} s 后复活`
         : until > state.tick ? `出生保护 ${seconds} s` : "";
       const roster = JSON.stringify([state.hostId, Array.from(state.members, ([id, member]) =>
-        [id, member.hp, member.alive])]);
+        [id, member.hp, member.alive, member.ready])]);
       if (roster === previousRoster) return;
       previousRoster = roster;
       renderState(state, joined.sessionId);
@@ -201,6 +229,18 @@ async function connect(action: "create" | "join") {
     });
     joined.onMessage(MOVE_INPUT_ERROR, () => {
       if (room === joined) showError("服务端拒绝了本次操作输入。");
+    });
+    joined.onMessage<string>(MATCH_ERROR, (reason) => {
+      if (room !== joined) return;
+      const messages: Record<string, string> = {
+        not_host: "只有房主可以开始比赛。",
+        not_ready: "至少两名玩家且全员准备后才能开始比赛。",
+        already_started: "比赛已经开始或正在倒计时。",
+        invalid_ready: "当前不能修改准备状态。",
+        invalid_start: "无效的开赛请求。",
+        countdown_cancelled: "开赛条件已变化，倒计时取消。请重新准备。",
+      };
+      showError(messages[reason] ?? "比赛状态异常，请重试。");
     });
     joined.onLeave((code) => {
       if (room !== joined) return;
@@ -226,6 +266,17 @@ async function connect(action: "create" | "join") {
 }
 
 createButton.addEventListener("click", () => void connect("create"));
+readyButton.addEventListener("click", () => {
+  const own = room?.state?.members.get(room.sessionId);
+  if (!room || !own) return;
+  showError("");
+  room.send(READY, !own.ready);
+});
+startButton.addEventListener("click", () => {
+  if (!room) return;
+  showError("");
+  room.send(START);
+});
 form.addEventListener("submit", (event) => {
   event.preventDefault();
   void connect("join");

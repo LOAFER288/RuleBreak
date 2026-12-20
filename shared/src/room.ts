@@ -4,6 +4,11 @@ import type { CombatCooldowns, LifeState, MeleeDefenseState, ProjectileState } f
 export const LOBBY_ROOM = "lobby";
 export const LOBBY_JOIN_PATH = "/rooms/join";
 export const MAX_PLAYERS = 8;
+export const MATCH_COUNTDOWN_MS = 3000;
+export const READY = "ready";
+export const START = "start";
+export const MATCH_ERROR = "match-error";
+export type MatchPhase = "Lobby" | "Countdown" | "Playing" | "Results";
 export const MAX_NICKNAME_LENGTH = 16;
 export const ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 export const ROOM_CODE_LENGTH = 6;
@@ -32,8 +37,11 @@ export interface LobbyMember extends Position, CombatCooldowns, MeleeDefenseStat
 export interface LobbyState {
   roomCode: string;
   hostId: string;
-  phase: "Lobby";
+  phase: MatchPhase;
   matchId: string;
+  serverTime: number;
+  startsAt: number;
+  endsAt: number;
   tick: number;
   members: ReadonlyMap<string, LobbyMember>;
   projectiles: ReadonlyMap<string, ProjectileState>;

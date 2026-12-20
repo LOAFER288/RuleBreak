@@ -161,6 +161,7 @@ export class Combat {
   }
 
   clear() {
+    this.nextProjectileId = 0;
     this.pending.clear();
     this.defenses.clear();
     this.projectiles.clear();

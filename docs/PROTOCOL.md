@@ -18,6 +18,8 @@
 
 **Phase 1 特例**：只在 Lobby 的占位场地验证移动，matchId 为空，无倒计时、战斗或得分。正式比赛接入后只在 Playing 接受参赛操作。Phase 2 可用隔离测试场景验证战斗，不要求提前实现完整房间流程。
 
+**Phase 3.1 实现**：`ready` 消息载荷为布尔值，`start` 无载荷；服务端通过会话识别本人。Countdown 允许取消准备，任何成员退出或准备失效即废弃 matchId、全员重置准备并解锁。服务端同步同一单调时钟基准的毫秒 serverTime、startsAt；倒计时长度 3000 ms，进入 Playing 时 startsAt 更新为实际开始时间，tick 从 0 计数。endsAt 暂为 0（未启用截止），Results 暂不触发。错误通过 `match-error` 返回（not_host、not_ready、already_started、invalid_start、invalid_ready），取消倒计时广播 countdown_cancelled。非 Playing 输入拒绝 not_playing，否则按本局 matchId、递增 seq 和接收超时校验。已预留但未连接的席位也必须通过阶段检查。
+
 ## 2. 客户端请求
 
 字段名为逻辑名称。create、join、reconnect 可由框架操作承载。局内请求带 matchId，房间操作绑定当前会话。时间戳为服务端同一时钟的毫秒数，位置为逻辑像素。截止判定使用服务端时间，等于截止时间时已关闭。

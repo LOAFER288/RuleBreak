@@ -101,6 +101,21 @@ try{
    assert(walls.every(p=>p[0]===72&&p[1]===97&&p[2]===115));
  }
  console.log(`Both rendered all ${WALLS.length} covers and matching spawn positions`);
+ // The production client no longer allows Lobby free combat.
+ for (const v of [a,b]) await v.evalJS("document.querySelector('#ready-player').click()");
+ await waitFor(() => a.evalJS("!document.querySelector('#start-match').disabled"));
+ await a.evalJS("document.querySelector('#start-match').click()");
+ for (const v of [a,b]) await waitFor(() => v.evalJS("document.querySelector('#match-status').textContent.includes('3')"));
+ for (const v of [a,b]) await waitFor(() => v.evalJS("document.querySelector('#match-status').textContent === '比赛已开始'"));
+ console.log("Both clients prepared and entered the same match after the countdown");
+ if (process.argv.includes("--match")) {
+   await key(a, "KeyD", true);
+   await waitFor(async () => (await read(a)).x > SPAWN_POINTS[0].x + 10);
+   await key(a, "KeyD", false);
+   await sleep(150);
+   assert(Math.abs((await read(a)).x - (await read(b, teal)).x) < 2);
+   console.log("Playing input synchronized on both browsers");
+ } else
  if (mapRun) {
    await verifyMap({ a, b, read, teal, orange, key, aim, sleep, waitFor, code, serverProcess });
  } else if (lifeRun) {
