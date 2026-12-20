@@ -24,15 +24,16 @@ function scenario(positions: [string, number, number][]) {
 }
 
 test("FIGHT-001 normalizes first accepted aim, travels at 450 px/s and expires at 400 px", () => {
-  const s = scenario([["a", 600, 100]]);
+  const origin = { x: 380, y: 230 };
+  const s = scenario([["a", origin.x, origin.y]]);
   s.press("a", { shoot: true, aimX: 3, aimY: 4 });
   s.press("a", { shoot: true, aimX: -1 });
   expect(s.step().events).toMatchObject([{ kind: "shoot", aim: { x: 0.6, y: 0.8 } }]);
   const shot = [...s.projectiles.values()][0];
-  expect(shot.x).toBeCloseTo(605.4);
-  expect(shot.y).toBeCloseTo(107.2);
+  expect(shot.x).toBeCloseTo(origin.x + 5.4);
+  expect(shot.y).toBeCloseTo(origin.y + 7.2);
   for (let i = 1; i < 44; i++) expect(s.step().hits).toHaveLength(0);
-  expect(Math.hypot(shot.x - 600, shot.y - 100)).toBeCloseTo(396);
+  expect(Math.hypot(shot.x - origin.x, shot.y - origin.y)).toBeCloseTo(396);
   expect(s.step().hits).toHaveLength(0);
   expect(s.projectiles.size).toBe(0);
 });
@@ -46,7 +47,7 @@ test("FIGHT-002 hits the nearest player once, ignores the owner and removes the 
 });
 
 test("FIGHT-003 continuous segment chooses first player, wall or boundary at high speed", () => {
-  const from = { x: 100, y: 300 }, delta = { x: 1000, y: 0 };
+  const from = { x: 208, y: 300 }, delta = { x: 1000, y: 0 };
   const players = new Map([["behind", { x: 380, y: 300 }], ["before", { x: 240, y: 300 }]]);
   expect(traceProjectile(from, delta, "a", players)).toMatchObject({ targetId: "before", position: { x: 228, y: 300 } });
   players.delete("before");

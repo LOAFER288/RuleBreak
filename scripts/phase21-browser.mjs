@@ -3,9 +3,11 @@ import { mkdtemp, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import assert from "node:assert/strict";
+import { SPAWN_POINTS, WALLS } from "@rulebreak/shared";
 import { verifyCombat } from "./phase22-browser.mjs";
 import { verifyDefense } from "./phase22-defense-browser.mjs";
 import { placementFixture, verifyLife } from "./phase23-browser.mjs";
+import { verifyMap } from "./phase24-browser.mjs";
 const sleep = ms => new Promise(r=>setTimeout(r,ms));
 const chrome = process.env.CHROME_PATH || "C:/Program Files/Google/Chrome/Application/chrome.exe";
 const serverPort = Number(process.env.RULEBREAK_TEST_SERVER_PORT ?? 2567);
@@ -25,7 +27,7 @@ async function browser() {
     target = await waitFor(async () => {
       const [port] = (await readFile(join(profile, "DevToolsActivePort"), "utf8")).split(/\r?\n/);
       const tabs = await (await fetch("http://127.0.0.1:" + port + "/json/list")).json();
-      return tabs.find(tab => tab.type === "page");
+      return tabs.find(tab => tab.type === "page" && tab.url.startsWith(clientUrl));
     }, 25000);
   } catch (error) {
     throw new Error(`Browser startup timed out (${chrome}, exit code ${proc.exitCode})`, { cause: error });
@@ -35,10 +37,30 @@ async function browser() {
   let id=0;const pending=new Map();const errors=[];
   ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.id){const f=pending.get(m.id);pending.delete(m.id);m.error?f.reject(new Error(JSON.stringify(m.error))):f.resolve(m.result);}else if(m.method==="Runtime.exceptionThrown")errors.push(m.params.exceptionDetails.text);};
   ws.onclose=()=>{for(const f of pending.values())f.reject(Error("Debug connection closed"));pending.clear();};
-  function call(method,params={}){return new Promise((resolve,reject)=>{const n=++id;pending.set(n,{resolve,reject});ws.send(JSON.stringify({id:n,method,params}));});}
+  function call(method, params = {}) {
+    return new Promise((resolve, reject) => {
+      const n = ++id;
+      const timer = setTimeout(() => {
+        pending.delete(n);
+        reject(new Error(`Browser command timed out: ${method}`));
+      }, 10000);
+      pending.set(n, {
+        resolve: value => { clearTimeout(timer); resolve(value); },
+        reject: error => { clearTimeout(timer); reject(error); },
+      });
+      ws.send(JSON.stringify({ id: n, method, params }));
+    });
+  }
   async function evalJS(expression){const r=await call("Runtime.evaluate",{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;}
   await call("Runtime.enable");
-  await waitFor(()=>evalJS("!!document.querySelector('#create-room') && !!document.querySelector('canvas')"));
+  try {
+    await waitFor(()=>evalJS("!!document.querySelector('#create-room') && !!document.querySelector('canvas')"), 12000);
+  } catch (error) {
+    const page = await evalJS("({ url: location.href, title: document.title, text: document.body?.innerText.slice(0, 240) })")
+      .catch(inspectError => ({ unavailable: inspectError.message }));
+    ws.close();
+    throw new Error(`Browser arena failed to load: ${JSON.stringify({ page, errors })}`, { cause: error });
+  }
   return {ws,call,evalJS,errors};
 }
 const pos = color => `(()=>{const c=document.querySelector('canvas'),ctx=c.getContext('2d'),d=ctx.getImageData(0,0,c.width,c.height).data;let x=0,y=0,n=0,gold=0;for(let i=0;i<d.length;i+=4){if(d[i]===${color[0]}&&d[i+1]===${color[1]}&&d[i+2]===${color[2]}){x+=(i/4)%c.width;y+=Math.floor(i/4/c.width);n++}if(d[i]===255&&d[i+1]===220&&d[i+2]===120)gold++}return {x:x/n,y:y/n,n,gold,w:c.width,h:c.height}})()`;
@@ -49,13 +71,15 @@ async function aim(b,x,y){const p=await b.evalJS(`(()=>{let r=document.querySele
 try{
  // Run against a fresh production build; stop existing development servers first.
  const lifeRun = process.argv.includes("--life");
+ const mapRun = process.argv.includes("--map");
+ const usePlacement = lifeRun || mapRun;
  const serverScript = `import { createGameServer } from './server/dist/game-server.js'; await createGameServer().server.listen(${serverPort}, '127.0.0.1');`
-   + (lifeRun ? placementFixture : "");
+   + (usePlacement ? placementFixture : "");
  let serverProcess;
  for(const [url,args] of [["http://127.0.0.1:"+serverPort+"/health",["--input-type=module","-e",serverScript]],[clientUrl,["node_modules/vite/bin/vite.js","preview","client","--host","127.0.0.1","--port",String(clientPort),"--strictPort"]]]){
    let occupied = false; try { occupied = (await fetch(url)).ok; } catch {}
    if (occupied) throw Error("Stop the existing service at " + url + " before running this test.");
-   const processHandle = launch(process.execPath,args, lifeRun && !serverProcess);
+   const processHandle = launch(process.execPath,args, usePlacement && !serverProcess);
    serverProcess ??= processHandle;
    await waitFor(async()=>(await fetch(url)).ok,10000);
  }
@@ -67,13 +91,19 @@ try{
  await b.evalJS(`document.querySelector('#nickname').value='Phase21-B';document.querySelector('#room-code').value='${code}';document.querySelector('#join-room').click()`);
  for(const v of [a,b])await waitFor(()=>v.evalJS("document.querySelector('#member-count').textContent.startsWith('2')"));
  for(const v of [a,b]) {
-   const p=await read(v);assert(p.n>100&&Math.abs(p.x-160)<2&&Math.abs(p.y-160)<2);
-   const q=await read(v,orange);assert(q.n>100&&Math.abs(q.x-800)<2);
-   const walls=await v.evalJS("(()=>{let c=document.querySelector('canvas'),ctx=c.getContext('2d');return [[300,300],[650,330],[480,245],[480,428]].map(([x,y])=>Array.from(ctx.getImageData(x,y,1,1).data))})()");
+   for (const [slot, color] of [teal, orange].entries()) {
+     const p = await read(v, color);
+     const spawn = SPAWN_POINTS[slot];
+     assert(p.n > 100 && Math.hypot(p.x - spawn.x, p.y - spawn.y) < 2);
+   }
+   const centres = WALLS.map(({ x, y, width, height }) => [x + width / 2, y + height / 2]);
+   const walls=await v.evalJS(`(()=>{let c=document.querySelector('canvas'),ctx=c.getContext('2d');return ${JSON.stringify(centres)}.map(([x,y])=>Array.from(ctx.getImageData(x,y,1,1).data))})()`);
    assert(walls.every(p=>p[0]===72&&p[1]===97&&p[2]===115));
  }
- console.log("same four walls and both player positions");
- if (lifeRun) {
+ console.log(`Both rendered all ${WALLS.length} covers and matching spawn positions`);
+ if (mapRun) {
+   await verifyMap({ a, b, read, teal, orange, key, aim, sleep, waitFor, code, serverProcess });
+ } else if (lifeRun) {
    await verifyLife({ a, b, read, teal, orange, key, aim, sleep, waitFor, code, serverProcess });
  } else if (process.argv.includes("--defense")) {
    await verifyDefense({ a, b, read, teal, orange, key, aim, sleep, waitFor, code, serverPort });

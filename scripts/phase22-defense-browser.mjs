@@ -146,6 +146,7 @@ export async function verifyDefense({ a, b, read, teal, orange, key, sleep, wait
   }
   try {
     await waitFor(() => helper.state?.members?.get(helper.sessionId));
+    await helperMove("x", 216);
     await helperMove("y", p.y + 33);
     await helperMove("x", p.x + 12);
     const c = getHelper();
@@ -188,7 +189,7 @@ export async function verifyDefense({ a, b, read, teal, orange, key, sleep, wait
   await ready();
   await resetLogs();
   await move(0, "x", 390);
-  await Promise.all([move(0, "y", 90), move(1, "y", 166)]);
+  await Promise.all([move(0, "y", 120), move(1, "y", 166)]);
   await move(0, "x", 150);
   const shooter = await own(0);
   const defender = await own(1);

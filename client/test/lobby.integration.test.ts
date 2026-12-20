@@ -53,6 +53,36 @@ function roster(room: Lobby) {
   return Array.from(room.state?.members ?? [], ([id, member]) => [id, member.nickname]);
 }
 
+test("ARENA-007 both connected clients see the new flank absorb a shot and constrain knockback", async () => {
+  const a = await create();
+  const b = await join(a.roomId);
+  const room = matchMaker.getLocalRoomById(a.roomId) as LobbyRoom;
+  const shooter = room.state.members.get(a.sessionId)!;
+  const target = room.state.members.get(b.sessionId)!;
+  Object.assign(shooter, { x: 220, y: 320 });
+  Object.assign(target, { x: 84, y: 320 });
+  const batches = [a, b].map(connection => {
+    const events: CombatEventBatch[] = [];
+    connection.onMessage<CombatEventBatch>(COMBAT_EVENTS, batch => events.push(batch));
+    return events;
+  });
+  await expect.poll(() => b.state?.members.get(b.sessionId)?.protectionUntilTick, { timeout: 2200 }).toBe(0);
+  const input = { matchId: "", seq: 1, moveX: 0, moveY: 0, aimX: -1, aimY: 0,
+    dash: false, shoot: true, melee: false };
+  a.send(MOVE_INPUT, input);
+  await expect.poll(() => b.state.projectiles.size, { interval: 10 }).toBe(1);
+  await expect.poll(() => b.state.projectiles.size).toBe(0);
+  expect(b.state.members.get(b.sessionId)?.hp).toBe(100);
+  expect(batches.flatMap(seen => seen.flatMap(batch => batch.events)).some(event => event.type === "hit")).toBe(false);
+  target.x = 194;
+  a.send(MOVE_INPUT, { ...input, seq: 2, shoot: false, melee: true });
+  for (const connection of [a, b]) {
+    await expect.poll(() => connection.state.members.get(b.sessionId)?.hp).toBe(68);
+    expect(connection.state.members.get(b.sessionId)?.x).toBe(184);
+  }
+  expect(batches[0]).toEqual(batches[1]);
+});
+
 test("LIFE-113 live room rejects forged state, stops dead input, revives on deadline and isolates scores", async () => {
   const a = await create();
   const b = await join(a.roomId);
@@ -232,6 +262,8 @@ test("ROOM-005 enforces eight seats even for competing joins and reopens a free 
   expect(admitted).toHaveLength(1);
   expect(rejected.map(({ reason }) => reason)).toEqual([expect.objectContaining({ status: RoomError.full })]);
   await expect.poll(() => host.state?.members.size).toBe(MAX_PLAYERS);
+  expect([...host.state.members.values()].sort((a, b) => a.slot - b.slot).map(({ x, y }) => ({ x, y })))
+    .toEqual(SPAWN_POINTS);
   await admitted[0].value.leave();
   await expect.poll(() => host.state?.members.size).toBe(MAX_PLAYERS - 1);
   expect((await join(host.roomId, "Replacement")).roomId).toBe(host.roomId);

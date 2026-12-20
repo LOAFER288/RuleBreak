@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 
-// This process-local fixture exists only in the --life runner. It places living
+// This process-local fixture is enabled only for --life and --map. It places living
 // players on legal test lanes without altering HP, clocks, inputs or scores.
 export const placementFixture = `
 import { matchMaker } from "@colyseus/core";

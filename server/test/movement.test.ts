@@ -67,7 +67,7 @@ test("MAP-001 all eight spawns and central/outer regions connect via legal movem
 test("MAP-002 sweeps through neither face nor rim in either direction even at high speed", () => {
   const wall = WALLS[0];
   for (const [start, dx, dy, expected] of [
-    [{ x: 100, y: 300 }, 1, 0, { x: wall.x - PLAYER_RADIUS, y: 300 }],
+    [{ x: 208, y: 300 }, 1, 0, { x: wall.x - PLAYER_RADIUS, y: 300 }],
     [{ x: 400, y: 300 }, -1, 0, { x: wall.x + wall.width + PLAYER_RADIUS, y: 300 }],
     [{ x: 300, y: 150 }, 0, 1, { x: 300, y: wall.y - PLAYER_RADIUS }],
     [{ x: 300, y: 480 }, 0, -1, { x: 300, y: wall.y + wall.height + PLAYER_RADIUS }],
