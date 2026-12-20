@@ -28,12 +28,20 @@ const combatCooldowns = document.querySelector("#combat-cooldowns")!;
 const combatFeedback = document.querySelector("#combat-feedback")!;
 const lifeHp = document.querySelector("#life-hp")!;
 const lifeScore = document.querySelector("#life-score")!;
+const lifeRank = document.querySelector("#life-rank")!;
 const lifeStatus = document.querySelector("#life-status")!;
 const memberList = document.querySelector("#member-list")!;
 const readyButton = document.querySelector<HTMLButtonElement>("#ready-player")!;
 const startButton = document.querySelector<HTMLButtonElement>("#start-match")!;
 const matchStatus = document.querySelector("#match-status")!;
 const game = document.querySelector<HTMLElement>("#game")!;
+const arenaHeading = document.querySelector<HTMLElement>("#arena-heading")!;
+const movementHelp = document.querySelector<HTMLElement>("#movement-help")!;
+const arenaStatus = document.querySelector<HTMLElement>("#status")!;
+const resultsPanel = document.querySelector<HTMLElement>("#results-panel")!;
+const resultReason = document.querySelector("#result-reason")!;
+const resultWinners = document.querySelector("#result-winners")!;
+const resultRows = document.querySelector("#result-rows")!;
 
 let room: Lobby | undefined;
 let busy = false;
@@ -61,13 +69,41 @@ function clearRoom(stopInput?: () => void) {
   dashStatus.textContent = '';
   combatCooldowns.textContent = "";
   combatFeedback.textContent = "";
-  lifeHp.textContent = lifeScore.textContent = lifeStatus.textContent = "";
+  lifeHp.textContent = lifeScore.textContent = lifeStatus.textContent = lifeRank.textContent = "";
+  showResults(false);
+  resultReason.textContent = resultWinners.textContent = "";
+  resultRows.replaceChildren();
   arena.syncPlayers();
   arena.syncProjectiles();
 }
 
 function cooldown(ticks: number) {
   return ticks > 0 ? `冷却 ${(Math.ceil(ticks * 10 / SIMULATION_HZ) / 10).toFixed(1)} s` : "就绪";
+}
+
+function showResults(visible: boolean) {
+  resultsPanel.hidden = !visible;
+  arenaHeading.hidden = movementHelp.hidden = game.hidden = arenaStatus.hidden = visible;
+}
+
+function remainingTime(state: LobbyState) {
+  const seconds = Math.max(0, Math.ceil((state.endsAt - state.serverTime) / 1000));
+  return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+function renderResults(state: LobbyState, sessionId: string) {
+  resultReason.textContent = state.resultReason === "insufficient_players" ? "结束原因：在线人数不足" : "结束原因：比赛时间到";
+  const winners = Array.from(state.results).filter(row => row.winner);
+  resultWinners.textContent = winners.length ? `${winners.length > 1 ? "并列获胜" : "获胜玩家"}：${winners.map(row => row.nickname).join("、")}` : "本局无正常胜者";
+  resultRows.replaceChildren(...Array.from(state.results, row => {
+    const tr = document.createElement("tr");
+    for (const value of [row.rank, row.nickname + (row.playerId === sessionId ? "（你）" : ""), row.kills, row.deaths, row.scoreHalf / 2]) {
+      const td = document.createElement("td");
+      td.textContent = String(value);
+      tr.append(td);
+    }
+    return tr;
+  }));
 }
 
 async function rollbackRoom(joined: Lobby, stopInput?: () => void) {
@@ -155,7 +191,7 @@ async function connect(action: "create" | "join") {
       const own = joined.state?.members.get(joined.sessionId);
       return joined.state?.phase === "Playing" && own?.alive ? own : undefined;
     });
-    stopInput = bindInput();
+    if (joined.state?.phase === "Playing") stopInput = bindInput();
     let inputMatch = joined.state?.phase === "Playing" ? joined.state.matchId : "";
     let lastEventId = 0;
     joined.onMessage<CombatEventBatch>(COMBAT_EVENTS, (batch) => {
@@ -179,41 +215,50 @@ async function connect(action: "create" | "join") {
       if (feedback.length) combatFeedback.textContent = feedback.join(" / ");
     });
     let previousRoster = "";
+    let renderedResult = "";
     const syncState = (state: LobbyState) => {
       if (room !== joined) return;
       arena.syncPlayers(state.members, joined.sessionId);
       arena.syncProjectiles(state.projectiles);
       const own = state.members.get(joined.sessionId);
       const playing = state.phase === "Playing";
+      const results = state.phase === "Results";
       const nextInputMatch = playing ? state.matchId : "";
       if (nextInputMatch !== inputMatch) {
         stopInput?.();
-        stopInput = bindInput();
+        stopInput = playing ? bindInput() : undefined;
         inputMatch = nextInputMatch;
         lastEventId = 0;
         combatFeedback.textContent = "";
         if (playing) game.focus({ preventScroll: true });
       }
       readyButton.disabled = !own || (state.phase !== "Lobby" && state.phase !== "Countdown");
+      readyButton.hidden = playing || results;
       readyButton.textContent = own?.ready ? "取消准备" : "准备";
-      startButton.hidden = state.hostId !== joined.sessionId;
+      startButton.hidden = state.hostId !== joined.sessionId || playing || results;
       startButton.disabled = state.phase !== "Lobby" || state.members.size < 2 ||
         ![...state.members.values()].every(member => member.connected && member.ready);
       const phaseLabel = state.phase === "Countdown"
         ? `比赛即将开始：${Math.max(1, Math.ceil((state.startsAt - state.serverTime) / 1000))}`
-        : playing ? "比赛已开始" : state.phase === "Results" ? "比赛结束" : "等待所有玩家准备";
+        : playing ? `剩余 ${remainingTime(state)}` : results ? "比赛结束" : "等待所有玩家准备";
       if (matchStatus.textContent !== phaseLabel) matchStatus.textContent = phaseLabel;
-      dashStatus.textContent = !own?.alive ? "" : own.dashTicks > 0 ? "冲刺中"
+      dashStatus.textContent = !playing || !own?.alive ? "" : own.dashTicks > 0 ? "冲刺中"
         : own.dashCooldownTicks > 0 ? "冲刺冷却 " + (own.dashCooldownTicks / SIMULATION_HZ).toFixed(1) + " s"
         : "冲刺就绪 · 空格";
-      combatCooldowns.textContent = own?.alive
+      combatCooldowns.textContent = playing && own?.alive
         ? `左键射击 ${cooldown(own.shootCooldownTicks)} · 右键近战 ${cooldown(own.meleeCooldownTicks)}` : "";
       lifeHp.textContent = own ? `HP ${own.hp} / ${own.maxHp}` : "";
       lifeScore.textContent = own ? `击杀 ${own.kills} · 死亡 ${own.deaths} · 积分 ${own.scoreHalf / 2}` : "";
+      lifeRank.textContent = playing && own?.rank ? `当前排名：第 ${own.rank} 名` : "";
       const until = own?.alive ? own.protectionUntilTick : own?.respawnAtTick ?? 0;
       const seconds = (Math.ceil(Math.max(0, until - state.tick) * 10 / SIMULATION_HZ) / 10).toFixed(1);
-      lifeStatus.textContent = !own ? "" : !own.alive ? `已阵亡 · ${seconds} s 后复活`
+      lifeStatus.textContent = !playing || !own ? "" : !own.alive ? `已阵亡 · ${seconds} s 后复活`
         : until > state.tick ? `出生保护 ${seconds} s` : "";
+      showResults(results);
+      if (results && renderedResult !== state.matchId) {
+        renderResults(state, joined.sessionId);
+        renderedResult = state.matchId;
+      }
       const roster = JSON.stringify([state.hostId, Array.from(state.members, ([id, member]) =>
         [id, member.hp, member.alive, member.ready])]);
       if (roster === previousRoster) return;

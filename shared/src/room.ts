@@ -5,10 +5,23 @@ export const LOBBY_ROOM = "lobby";
 export const LOBBY_JOIN_PATH = "/rooms/join";
 export const MAX_PLAYERS = 8;
 export const MATCH_COUNTDOWN_MS = 3000;
+export const MATCH_DURATION_MS = 360_000;
+export const INSUFFICIENT_PLAYERS_MS = 30_000;
 export const READY = "ready";
 export const START = "start";
 export const MATCH_ERROR = "match-error";
 export type MatchPhase = "Lobby" | "Countdown" | "Playing" | "Results";
+export type MatchEndReason = "time_limit" | "insufficient_players";
+
+export interface ResultRow {
+  playerId: string;
+  nickname: string;
+  rank: number;
+  kills: number;
+  deaths: number;
+  scoreHalf: number;
+  winner: boolean;
+}
 export const MAX_NICKNAME_LENGTH = 16;
 export const ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 export const ROOM_CODE_LENGTH = 6;
@@ -26,6 +39,7 @@ export interface LobbyMember extends Position, CombatCooldowns, MeleeDefenseStat
   connected: boolean;
   ready: boolean;
   slot: number;
+  rank: number;
   moveX: number;
   moveY: number;
   aimX: number;
@@ -42,6 +56,9 @@ export interface LobbyState {
   serverTime: number;
   startsAt: number;
   endsAt: number;
+  endedAt: number;
+  resultReason: MatchEndReason | "";
+  results: Iterable<ResultRow> & { readonly length: number };
   tick: number;
   members: ReadonlyMap<string, LobbyMember>;
   projectiles: ReadonlyMap<string, ProjectileState>;

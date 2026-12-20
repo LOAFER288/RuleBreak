@@ -20,6 +20,8 @@
 
 **Phase 3.1 实现**：`ready` 消息载荷为布尔值，`start` 无载荷；服务端通过会话识别本人。Countdown 允许取消准备，任何成员退出或准备失效即废弃 matchId、全员重置准备并解锁。服务端同步同一单调时钟基准的毫秒 serverTime、startsAt；倒计时长度 3000 ms，进入 Playing 时 startsAt 更新为实际开始时间，tick 从 0 计数。endsAt 暂为 0（未启用截止），Results 暂不触发。错误通过 `match-error` 返回（not_host、not_ready、already_started、invalid_start、invalid_ready），取消倒计时广播 countdown_cancelled。非 Playing 输入拒绝 not_playing，否则按本局 matchId、递增 seq 和接收超时校验。已预留但未连接的席位也必须通过阶段检查。
 
+**Phase 3.2 实现**：Countdown 的 endsAt 仍为 0；Playing 开始才设置 endsAt = startsAt + 360000。服务端在输入接收、固定步及离房处理前检查截止，`serverTime >= endsAt` 时禁止当步操作或计分。成员 `rank` 为权威实时名次（未开始为 0），按总积分降序且同分同名次；槽位仅用于同分行的稳定显示。Results 同步 `endedAt`（正常为 endsAt，人数不足为服务端发现超宽限的时间）、`resultReason`（time_limit / insufficient_players）与 `results`（排序后的独立快照，行含 playerId、nickname、rank、kills、deaths、scoreHalf、winner）。winner 为服务端判定的共同胜者标记；人数不足时全部 false。快照在进入 Results 时生成一次，成员后续离开不修改结果。Results 不接受局内操作，不启用再战。正式时钟不接受网络配置；Phase 3.1 的离房移除行为保持，离开者不参与本阶段结果，Phase 5 再接完整断线保留及恢复。
+
 ## 2. 客户端请求
 
 字段名为逻辑名称。create、join、reconnect 可由框架操作承载。局内请求带 matchId，房间操作绑定当前会话。时间戳为服务端同一时钟的毫秒数，位置为逻辑像素。截止判定使用服务端时间，等于截止时间时已关闭。

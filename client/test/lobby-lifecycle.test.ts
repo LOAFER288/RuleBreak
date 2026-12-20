@@ -33,10 +33,10 @@ function element(selector: string) {
 function makeRoom(initialState = true) {
   const state: LobbyState = {
     roomCode: "ABCDEF", hostId: "local", phase: "Playing", matchId: "test-match", tick: 0,
-    serverTime: 0, startsAt: 0, endsAt: 0,
+    serverTime: 0, startsAt: 0, endsAt: 360_000, endedAt: 0, resultReason: "", results: [],
     projectiles: new Map(),
     members: new Map([["local", {
-      nickname: "Tester", connected: true, ready: false, slot: 0, x: 160, y: 160, moveX: 0, moveY: 0, aimX: 1, aimY: 0, dashTicks: 0, dashCooldownTicks: 0,
+      nickname: "Tester", connected: true, ready: false, slot: 0, rank: 1, x: 160, y: 160, moveX: 0, moveY: 0, aimX: 1, aimY: 0, dashTicks: 0, dashCooldownTicks: 0,
       shootCooldownTicks: 0, meleeCooldownTicks: 0,
       defenseTicks: 0, defenseAimX: 1, defenseAimY: 0,
       hp: 100, maxHp: 100, alive: true, respawnAtTick: 0, protectionUntilTick: 0, kills: 0, deaths: 0, scoreHalf: 0,
@@ -212,4 +212,39 @@ test("MATCH-UI-001 gates controls and resets held input at the Playing transitio
   expect(next.send).toHaveBeenLastCalledWith(MOVE_INPUT, expect.objectContaining({ matchId: "new-match", seq: 1, moveX: 1 }));
   await next.leave();
   expect(vi.getTimerCount()).toBe(0);
+});
+
+test("RESULT-UI-001 renders the authority clock, rank, frozen results and disposes controls", async () => {
+  const next = makeRoom();
+  const state = next.state!;
+  state.serverTime = 60_001;
+  create.mockResolvedValueOnce(next);
+  clickCreate();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(element("#match-status").textContent).toBe("剩余 05:00");
+  expect(element("#life-rank").textContent).toBe("当前排名：第 1 名");
+  pressKey();
+  expect(next.send).toHaveBeenCalled();
+  state.phase = "Results";
+  state.resultReason = "time_limit";
+  state.endedAt = state.endsAt;
+  state.results = [
+    { playerId: "local", nickname: "Tester", rank: 1, kills: 1, deaths: 0, scoreHalf: 2, winner: true },
+    { playerId: "guest", nickname: "Guest", rank: 1, kills: 1, deaths: 3, scoreHalf: 2, winner: true },
+  ];
+  next.pushState();
+  expect(element("#results-panel").hidden).toBe(false);
+  expect(element("#game").hidden).toBe(true);
+  expect(element("#result-winners").textContent).toBe("并列获胜：Tester、Guest");
+  expect(element("#result-reason").textContent).toBe("结束原因：比赛时间到");
+  expect(element("#result-rows").replaceChildren.mock.calls.at(-1)).toHaveLength(2);
+  expect(element("#life-status").textContent).toBe("");
+  expect(vi.getTimerCount()).toBe(0);
+  const sent = next.send.mock.calls.length;
+  pressKey();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(next.send).toHaveBeenCalledTimes(sent);
+  await next.leave();
+  expect(element("#results-panel").hidden).toBe(true);
+  expect(element("#game").hidden).toBe(false);
 });

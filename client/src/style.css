@@ -109,6 +109,21 @@ h1 {
   color: #a9c5d2;
 }
 
+#match-status {
+  font-size: 1.3rem;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  color: #9cebe0;
+}
+
+#results-panel { margin-top: 1rem; }
+#result-winners { color: #9cebe0; font-weight: 700; overflow-wrap: anywhere; }
+.results-scroll { overflow-x: auto; }
+#results-panel table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+#results-panel th, #results-panel td { padding: 0.65rem; text-align: left; border-bottom: 1px solid #395365; }
+#results-panel th { color: #a9c5d2; }
+#results-panel td:nth-child(2) { overflow-wrap: anywhere; }
+
 @media (min-width: 60rem) {
   main {
     display: grid;

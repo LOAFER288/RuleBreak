@@ -2,7 +2,7 @@ import { Client, type Room, type SeatReservation } from "@colyseus/sdk";
 import { matchMaker } from "@colyseus/core";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, afterEach, beforeAll, expect, test } from "vitest";
-import { COMBAT_EVENTS, LOBBY_JOIN_PATH, LOBBY_ROOM, MATCH_ERROR, MOVE_INPUT,
+import { COMBAT_EVENTS, LOBBY_JOIN_PATH, LOBBY_ROOM, MATCH_DURATION_MS, MATCH_ERROR, MOVE_INPUT,
   MOVE_INPUT_ERROR, READY, START, SPAWN_POINTS, RoomError, type LobbyState } from "@rulebreak/shared";
 import { createGameServer } from "../../server/src/game-server";
 import type { LobbyRoom } from "../../server/src/lobby-room";
@@ -71,6 +71,8 @@ test("MATCH-001 production lobby denies battle and invalid start/ready permissio
   a.send(START);
   await expect.poll(() => aErrors.filter(e => e === "not_ready")).toHaveLength(2);
   expect(a.state.phase).toBe("Lobby");
+  a.send(START, { durationMs: 1 });
+  await expect.poll(() => aErrors).toContain("invalid_start");
 });
 
 test("MATCH-002 countdown cancels on any departure, reopens, and discards match ID", async () => {
@@ -125,6 +127,7 @@ test("MATCH-003 synchronized three-second start, full reset, locked admission an
   expect(b.state.matchId).toBe(id);
   expect(b.state.startsAt).toBe(a.state.startsAt);
   expect(a.state.startsAt - a.state.serverTime).toBeGreaterThan(2500);
+  expect(a.state.endsAt).toBe(0);
   a.send(START);
   await expect.poll(() => aErrors).toContain("already_started");
   await expect(lateClient.consumeSeatReservation<LobbyState>(seat)).rejects.toThrow();
@@ -138,6 +141,8 @@ test("MATCH-003 synchronized three-second start, full reset, locked admission an
   await phase(a, "Playing");
   await phase(b, "Playing");
   expect(a.state.startsAt).toBeGreaterThanOrEqual(deadline);
+  expect(a.state.endsAt - a.state.startsAt).toBe(MATCH_DURATION_MS);
+  expect(b.state.endsAt).toBe(a.state.endsAt);
   expect(b.state.matchId).toBe(id);
   expect(self(a)).toMatchObject({ ...SPAWN_POINTS[0], hp: 100, alive: true, kills: 0, deaths: 0,
     scoreHalf: 0, dashCooldownTicks: 0, shootCooldownTicks: 0, meleeCooldownTicks: 0,

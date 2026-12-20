@@ -29,6 +29,7 @@
         <button id="start-match" type="button" disabled>开始比赛</button>
         <p id="life-hp"></p>
         <p id="life-score"></p>
+        <p id="life-rank"></p>
         <p id="life-status"></p>
         <p id="combat-cooldowns"></p>
         <p id="combat-feedback" role="status"></p>
@@ -40,6 +41,17 @@
         <p id="movement-help">在竞技场内用 WASD 移动、鼠标瞄准、空格冲刺、左键射击、右键挥砍。</p>
         <div id="game" tabindex="0" aria-label="竞技场画布" aria-describedby="movement-help"></div>
         <p id="status" role="status">正在启动 Phaser…</p>
+        <section id="results-panel" class="room-panel" aria-labelledby="results-heading" hidden>
+          <h2 id="results-heading">比赛结算</h2>
+          <p id="result-reason"></p>
+          <p id="result-winners"></p>
+          <div class="results-scroll">
+            <table aria-label="最终排行榜">
+              <thead><tr><th scope="col">排名</th><th scope="col">玩家</th><th scope="col">击杀</th><th scope="col">死亡</th><th scope="col">积分</th></tr></thead>
+              <tbody id="result-rows"></tbody>
+            </table>
+          </div>
+        </section>
       </section>
     </main>
     <script type="module" src="/src/main.ts"></script>

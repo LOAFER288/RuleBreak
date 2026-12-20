@@ -4,19 +4,22 @@ import { Room, ServerError, type Client } from "@colyseus/core";
 import { schema, t } from "@colyseus/schema";
 import {
   COMBAT_EVENTS, MAX_HP, MAX_PLAYERS, MOVE_INPUT, MOVE_INPUT_ERROR, ROOM_CODE_ALPHABET, ROOM_CODE_LENGTH,
-  MATCH_COUNTDOWN_MS, MATCH_ERROR, READY, START, type MatchPhase,
+  MATCH_COUNTDOWN_MS, MATCH_DURATION_MS, INSUFFICIENT_PLAYERS_MS, MATCH_ERROR, READY, START,
+  type MatchPhase, type MatchEndReason,
   SIMULATION_HZ, SPAWN_POINTS, SPAWN_PROTECTION_TICKS, STATE_SYNC_HZ, RoomError, isMoveInput, normalizeNickname,
   type CombatEvent, type CombatEventBatch, type LobbyState, type MoveInput, type Position, unitDirection,
 } from "@rulebreak/shared";
 import { Combat } from "./combat.ts";
 import { startDash, stepPlayer } from "./movement.ts";
 import { LifeFrame, respawn } from "./life.ts";
+import { rankPlayers } from "./match-results.ts";
 
 const Member = schema({
   nickname: t.string(),
   connected: t.boolean().default(true),
   ready: t.boolean().default(false),
   slot: t.uint8(),
+  rank: t.uint8().default(0),
   x: t.float32(),
   y: t.float32(),
   moveX: t.int8().default(0),
@@ -45,6 +48,11 @@ const Projectile = schema({
   aimX: t.float32(), aimY: t.float32(), reflections: t.uint16(),
 });
 
+const Result = schema({
+  playerId: t.string(), nickname: t.string(), rank: t.uint8(),
+  kills: t.uint32(), deaths: t.uint32(), scoreHalf: t.uint32(), winner: t.boolean(),
+});
+
 const State = schema({
   roomCode: t.string(),
   hostId: t.string().default(""),
@@ -53,6 +61,9 @@ const State = schema({
   serverTime: t.float64().default(0),
   startsAt: t.float64().default(0),
   endsAt: t.float64().default(0),
+  endedAt: t.float64().default(0),
+  resultReason: t.string<MatchEndReason | "">().default(""),
+  results: t.array(Result),
   tick: t.uint32().default(0),
   members: t.map(Member),
   projectiles: t.map(Projectile),
@@ -84,6 +95,11 @@ export class LobbyRoom extends Room<{ state: InstanceType<typeof State> }> {
   maxMessagesPerSecond = 120;
   // Only a process-local test subclass may opt into the legacy simulation.
   protected readonly testCombatInLobby: boolean = false;
+  // Configuration is process-local only; room creation messages cannot set it.
+  protected readonly matchDurationMs: number = MATCH_DURATION_MS;
+  protected readonly insufficientPlayersMs: number = INSUFFICIENT_PLAYERS_MS;
+  protected monotonicNow() { return performance.now(); }
+  private singlePlayerSince: number | undefined;
   private readonly latestInput = new Map<string, MoveInput & { receivedAt: number }>();
 
   private readonly pendingDash = new Map<string, MoveInput & { receivedAt: number }>();
@@ -138,6 +154,9 @@ export class LobbyRoom extends Room<{ state: InstanceType<typeof State> }> {
 
   async onLeave(client: Client) {
     const id = client.sessionId;
+    const now = performance.timeOrigin + this.monotonicNow();
+    // A departure at/after cutoff must not change the already-final standings.
+    this.settleIfDue(now);
     this.latestInput.delete(id);
     this.pendingDash.delete(id);
     this.dashDirections.delete(id);
@@ -147,6 +166,10 @@ export class LobbyRoom extends Room<{ state: InstanceType<typeof State> }> {
       this.state.hostId = this.state.members.keys().next().value ?? "";
     }
     if (this.state.phase === "Countdown") this.cancelCountdown();
+    if (this.state.phase === "Playing") {
+      this.updateSinglePlayerSince(now);
+      this.updateRanks();
+    }
     // Colyseus disposes an empty room after onLeave returns and pending seats are released.
     if (this.state.members.size === 0) await delay(emptyRoomGraceMs);
   }
@@ -162,6 +185,8 @@ export class LobbyRoom extends Room<{ state: InstanceType<typeof State> }> {
   private receiveInput(client: Client, payload: unknown) {
     const id = client.sessionId;
     if (!this.state.members.has(id)) return;
+    const receivedAt = this.monotonicNow();
+    this.settleIfDue(performance.timeOrigin + receivedAt);
     if (!this.canSimulate()) {
       client.send(MOVE_INPUT_ERROR, "not_playing");
       return;
@@ -180,7 +205,6 @@ export class LobbyRoom extends Room<{ state: InstanceType<typeof State> }> {
       this.latestInput.set(id, { ...payload, receivedAt: -Infinity });
       return;
     }
-    const receivedAt = performance.now();
     if (payload.dash && !previous?.dash && !member.dashCooldownTicks && !this.pendingDash.has(id)) {
       this.pendingDash.set(id, { ...payload, receivedAt });
     }
@@ -225,7 +249,7 @@ export class LobbyRoom extends Room<{ state: InstanceType<typeof State> }> {
       client.send(MATCH_ERROR, "not_ready");
       return;
     }
-    const now = performance.timeOrigin + performance.now();
+    const now = performance.timeOrigin + this.monotonicNow();
     this.state.phase = "Countdown";
     this.state.matchId = randomUUID();
     this.state.serverTime = now;
@@ -257,17 +281,66 @@ export class LobbyRoom extends Room<{ state: InstanceType<typeof State> }> {
         ...SPAWN_POINTS[slot], protectionUntilTick: 1 + SPAWN_PROTECTION_TICKS }));
     }
     this.state.startsAt = now;
+    this.state.endsAt = now + this.matchDurationMs;
+    this.singlePlayerSince = undefined;
+    this.updateRanks();
     this.state.phase = "Playing";
   }
 
-  private stepSimulation() {
-    const now = performance.now();
+  private updateRanks() {
+    for (const row of rankPlayers(this.state.members)) {
+      this.state.members.get(row.playerId)!.rank = row.rank;
+    }
+  }
+
+  private updateSinglePlayerSince(now: number) {
+    const online = [...this.state.members.values()].filter(member => member.connected).length;
+    if (online === 1) this.singlePlayerSince ??= now;
+    else this.singlePlayerSince = undefined;
+  }
+
+  private settleIfDue(now: number) {
+    if (this.state.phase !== "Playing") return;
+    const singleDeadline = this.singlePlayerSince === undefined ? Infinity
+      : this.singlePlayerSince + this.insufficientPlayersMs;
+    // If the server wakes late and both deadlines passed, honor the earlier one.
+    if (now > singleDeadline && singleDeadline < this.state.endsAt) {
+      this.finishMatch("insufficient_players", now);
+    } else if (now >= this.state.endsAt) {
+      this.finishMatch("time_limit", this.state.endsAt);
+    }
+  }
+
+  private finishMatch(reason: MatchEndReason, endedAt: number) {
+    if (this.state.phase !== "Playing") return;
+    this.state.phase = "Results";
+    this.state.endedAt = endedAt;
+    this.state.serverTime = endedAt;
+    this.state.resultReason = reason;
+    this.latestInput.clear();
+    this.pendingDash.clear();
+    this.dashDirections.clear();
+    this.combat.clear();
+    this.singlePlayerSince = undefined;
+    for (const member of this.state.members.values()) {
+      member.moveX = member.moveY = member.dashTicks = member.defenseTicks = 0;
+    }
+    // Independent snapshot. Leaving after Results only changes the room roster.
+    for (const row of rankPlayers(this.state.members, reason)) this.state.results.push(new Result(row));
+  }
+
+  protected stepSimulation() {
+    const now = this.monotonicNow();
+    if (this.state.phase === "Results") return;
     this.state.serverTime = performance.timeOrigin + now;
     if (this.state.phase === "Countdown") {
       if (!this.readyToStart()) this.cancelCountdown();
       else if (this.state.serverTime >= this.state.startsAt) this.beginMatch(this.state.serverTime);
       return;
     }
+    // One simulation step is an atomic batch at its sampled server time. A step
+    // at or after the cutoff may not move, respawn, attack or award points.
+    this.settleIfDue(this.state.serverTime);
     if (!this.canSimulate()) return;
     const tick = ++this.state.tick;
     const events: CombatEvent[] = [];
@@ -320,6 +393,7 @@ export class LobbyRoom extends Room<{ state: InstanceType<typeof State> }> {
       if (input) input.receivedAt = -Infinity;
     }
     events.push(...battle.events);
+    if (events.some(event => event.type === "death")) this.updateRanks();
     for (const [id, member] of this.state.members) {
       const defense = this.combat.activeDefense(id);
       member.defenseTicks = defense?.ticks ?? 0;
